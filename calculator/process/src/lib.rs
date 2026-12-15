@@ -37,10 +37,10 @@ pub use cid_process_example_policy::{
 };
 
 pub use cid_intention_filter::{
-    intention_belongs_to_process, intention_process_type_id, BatchPlan, FilterCell,
-    FilterRequest, HandleRequest, IntentionRouteError, FILTER_ACCEPTED,
-    FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
-    FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
+    intention_belongs_to_process, intention_process_type_id, BatchPlan, FilterCell, FilterRequest,
+    HandleRequest, IntentionRouteError, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM,
+    FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST, FILTER_RESERVED_2, FILTER_RESERVED_3,
+    FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
 };
 
 use cid_intention_filter::IntentionCell as WireIntentionCell;
@@ -290,12 +290,10 @@ fn classify_filter_cell(cell: &FilterCell) -> i8 {
         args: lock.args().raw_data().to_vec(),
     };
     let capacity = output.capacity().unpack();
-    let typ = output.type_().to_opt().map(|s| {
-        (
-            s.code_hash().unpack(),
-            s.hash_type().into(),
-        )
-    });
+    let typ = output
+        .type_()
+        .to_opt()
+        .map(|s| (s.code_hash().unpack(), s.hash_type().into()));
     let typ_ref = typ.as_ref().map(|(c, ht)| (c, *ht));
     classify_intention(&cid_lock, capacity, typ_ref, &cell.data)
 }

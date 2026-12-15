@@ -20,9 +20,7 @@ mod route;
 
 use alloc::vec::Vec;
 
-pub use codec::{
-    decode_table, encode_table, BatchPlan, HandleRequest, IntentionCell, Order,
-};
+pub use codec::{decode_table, encode_table, BatchPlan, HandleRequest, IntentionCell, Order};
 pub use filter::{
     decode_filter_request, decode_filter_response, encode_filter_request, encode_filter_response,
     FilterCell, FilterRequest, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM,

@@ -151,12 +151,7 @@ impl AssembledTx {
                 RawTransaction::new_builder()
                     .inputs(self.inputs.clone().pack())
                     .outputs(self.outputs.clone().pack())
-                    .outputs_data(
-                        self.outputs_data
-                            .iter()
-                            .map(|d| d.as_slice().pack())
-                            .pack(),
-                    )
+                    .outputs_data(self.outputs_data.iter().map(|d| d.as_slice().pack()).pack())
                     .cell_deps(deps.clone().pack())
                     .header_deps(self.header_deps.clone().pack())
                     .build(),

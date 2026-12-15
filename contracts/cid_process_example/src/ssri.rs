@@ -13,7 +13,9 @@ use cid_intention_filter::{
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
-use ckb_ssri_std::indexer::{Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey};
+use ckb_ssri_std::indexer::{
+    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey,
+};
 use ckb_std::ckb_types::packed::{
     Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
 };
@@ -259,7 +261,8 @@ fn find_process_state() -> Result<ProcessState, ProcessError> {
     for obj in page.objects {
         let out_point = OutPoint::new_builder()
             .tx_hash(
-                Byte32::from_slice(&obj.out_point.tx_hash).map_err(|_| ProcessError::HostQueryFailed)?,
+                Byte32::from_slice(&obj.out_point.tx_hash)
+                    .map_err(|_| ProcessError::HostQueryFailed)?,
             )
             .index(obj.out_point.index)
             .build();
