@@ -26,56 +26,67 @@ impl ProcessExecutor {
         Self { binary }
     }
 
-    /// Query the Process for its batch bounds (min, max) via SSRI Process.batch
-    pub fn get_batch_bounds(&self) -> Result<(u32, u32), ExecutorError> {
+    /// Return the initial assemble-round context via SSRI `Process.new_context`.
+    ///
+    /// Stdin is empty; stdout is opaque context bytes owned by the Process.
+    pub fn new_context(&self) -> Result<Vec<u8>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-
-        vm::call_ssri_method(&self.binary, "Process.batch", &[])
-            .and_then(|response| parse_batch_bounds(&response))
+        vm::call_ssri_method(&self.binary, "Process.new_context", &[])
     }
 
-    /// Classify Intention candidates via SSRI `Process.filter`.
+    /// Query the Process batch plan via SSRI `Process.batch`.
     ///
-    /// `request` is [`cid_intention_filter::encode_filter_request`] bytes. Returns
-    /// per-cell reason codes in request order (`0` = accepted). Empty request
-    /// (or empty cell list) yields an empty reason list. Does not use host
-    /// queries — cell payloads are embedded in the request.
-    ///
-    /// Response reason count must equal the request cell count; otherwise
-    /// [`ExecutorError::InvalidResponse`].
-    pub fn filter(&self, request: &[u8]) -> Result<Vec<i8>, ExecutorError> {
+    /// Stdin is empty; stdout is a molecule [`cid_intention_filter::BatchPlan`].
+    pub fn get_batch_plan(&self) -> Result<cid_intention_filter::BatchPlan, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        let response = vm::call_ssri_method(&self.binary, "Process.filter", request)?;
-        let reasons = cid_intention_filter::decode_filter_response(&response)
-            .map_err(|e| ExecutorError::InvalidResponse(format!("filter response: {:?}", e)))?;
-        check_filter_response_count(request, &reasons)?;
-        Ok(reasons)
+        let response = vm::call_ssri_method(&self.binary, "Process.batch", &[])?;
+        cid_intention_filter::decode_batch_plan(&response)
+            .map_err(|e| ExecutorError::InvalidResponse(format!("batch plan: {:?}", e)))
     }
 
-    /// Assemble a complete digest transaction via SSRI `Process.assemble`.
+    /// Feed Intentions into the Process via SSRI `Process.handle`.
     ///
-    /// `draft_tx` is a packed molecule `Transaction` whose inputs are the
-    /// Intention + Process out points. `host` must resolve those out points
-    /// (and any tip queries) interactively via [`HostQuery`] syscalls during
-    /// VM execution — use [`MockHost`] offline or an RPC-backed impl live.
+    /// `request` is [`cid_intention_filter::encode_handle_request`] bytes.
+    /// Returns updated opaque context bytes. Does not use host queries — cell
+    /// payloads are embedded in the request (empty MockHost).
+    pub fn handle(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
+        if self.binary.is_empty() {
+            return Err(ExecutorError::VmError("empty binary".into()));
+        }
+        vm::call_ssri_method(&self.binary, "Process.handle", request)
+    }
+
+    /// Assemble an optional digest transaction via SSRI `Process.assemble`.
+    ///
+    /// `context` is opaque Process context bytes (from `new_context` / `handle`).
+    /// Empty stdout means skip this round (`None`). Non-empty stdout is a packed
+    /// molecule `Transaction`. `host` must resolve live cells / tip queries
+    /// interactively — use [`MockHost`] offline or an RPC-backed impl live.
     pub fn assemble<H: HostQuery + Send + 'static>(
         &self,
-        draft_tx: &[u8],
+        context: &[u8],
         host: H,
-    ) -> Result<AssembledTx, ExecutorError> {
+    ) -> Result<Option<AssembledTx>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
         let response =
-            vm::call_ssri_method_with_host(&self.binary, "Process.assemble", draft_tx, host)?;
-        AssembledTx::from_bytes(&response)
+            vm::call_ssri_method_with_host(&self.binary, "Process.assemble", context, host)?;
+        if response.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(AssembledTx::from_bytes(&response)?))
     }
 
-    /// Convenience: seed `host` from `cells`, build a draft, and assemble.
+    /// Convenience: seed `host` from `cells`, run new_context → handle → assemble.
+    ///
+    /// The first cell with a type script is treated as the Process state; the
+    /// rest are Intentions fed to `handle`. Returns [`ExecutorError::InvalidResponse`]
+    /// when assemble skips (`None`).
     pub fn assemble_from_cells(&self, cells: &[DraftCell]) -> Result<AssembledTx, ExecutorError> {
         let host = MockHost::new();
         host.insert_block_hash(0, [0xAB; 32]);
@@ -86,48 +97,35 @@ impl ProcessExecutor {
                 cell.data.clone(),
             );
         }
-        let draft = build_draft_tx(cells);
-        self.assemble(&draft, host)
+        let intentions: Vec<cid_intention_filter::IntentionCell> = cells
+            .iter()
+            .filter(|c| {
+                // Intentions are CID-locked (no TYPE_ID type, or any non-process).
+                // Process state has a type script; Intentions may too (xUDT).
+                // Prefer: cells whose lock args decode as CidArgs are Intentions.
+                cid_protocol::CidArgs::decode(&c.output.lock().args().raw_data()).is_ok()
+            })
+            .map(|c| cid_intention_filter::IntentionCell {
+                out_point: c.out_point.as_slice().to_vec(),
+                output: c.output.as_slice().to_vec(),
+                data: c.data.clone(),
+            })
+            .collect();
+        let mut context = self.new_context()?;
+        if !intentions.is_empty() {
+            let req = cid_intention_filter::HandleRequest {
+                context,
+                intentions,
+            };
+            let bytes = cid_intention_filter::encode_handle_request(&req).map_err(|e| {
+                ExecutorError::InvalidResponse(format!("encode handle request: {:?}", e))
+            })?;
+            context = self.handle(&bytes)?;
+        }
+        self.assemble(&context, host)?.ok_or_else(|| {
+            ExecutorError::InvalidResponse("assemble returned none (skip round)".into())
+        })
     }
-}
-
-fn parse_batch_bounds(response: &[u8]) -> Result<(u32, u32), ExecutorError> {
-    if response.len() != 8 {
-        return Err(ExecutorError::InvalidResponse(format!(
-            "expected 8 bytes for batch bounds, got {}",
-            response.len()
-        )));
-    }
-
-    let min = u32::from_le_bytes(response[0..4].try_into().unwrap());
-    let max = u32::from_le_bytes(response[4..8].try_into().unwrap());
-
-    Ok((min, max))
-}
-
-/// Ensure filter stdout reason count matches the request cell count.
-fn check_filter_response_count(request: &[u8], reasons: &[i8]) -> Result<(), ExecutorError> {
-    let expected = if request.is_empty() {
-        0
-    } else {
-        cid_intention_filter::decode_filter_request(request)
-            .map_err(|e| {
-                ExecutorError::InvalidResponse(format!(
-                    "filter request decode for count check: {:?}",
-                    e
-                ))
-            })?
-            .cells
-            .len()
-    };
-    if reasons.len() != expected {
-        return Err(ExecutorError::InvalidResponse(format!(
-            "filter response count {} != request cell count {}",
-            reasons.len(),
-            expected
-        )));
-    }
-    Ok(())
 }
 
 /// Build an Intention draft cell with its complete, resolved lock script.
@@ -179,17 +177,25 @@ mod tests {
     use ckb_types::prelude::{Builder, Entity, Pack, PackVec, Unpack};
 
     #[test]
-    fn test_parse_batch_bounds() {
-        let response = vec![1, 0, 0, 0, 4, 0, 0, 0]; // (1, 4) little-endian
-        let (min, max) = parse_batch_bounds(&response).unwrap();
-        assert_eq!((min, max), (1, 4));
+    fn test_batch_plan_codec_in_executor_path() {
+        let plan = cid_intention_filter::BatchPlan {
+            max_intentions: 4,
+            order: cid_intention_filter::Order::Asc,
+            handle_size: 4,
+        };
+        let bytes = cid_intention_filter::encode_batch_plan(&plan).unwrap();
+        assert_eq!(cid_intention_filter::decode_batch_plan(&bytes).unwrap(), plan);
     }
 
     #[test]
     fn test_empty_binary_returns_error() {
         let executor = ProcessExecutor::new(vec![]);
         assert!(matches!(
-            executor.get_batch_bounds(),
+            executor.get_batch_plan(),
+            Err(ExecutorError::VmError(_))
+        ));
+        assert!(matches!(
+            executor.new_context(),
             Err(ExecutorError::VmError(_))
         ));
     }
@@ -197,7 +203,7 @@ mod tests {
     #[test]
     fn test_vm_error_on_invalid_binary() {
         let executor = ProcessExecutor::new(vec![0xFF; 100]);
-        let result = executor.get_batch_bounds();
+        let result = executor.get_batch_plan();
         assert!(matches!(result, Err(ExecutorError::VmError(_))));
     }
 
@@ -229,35 +235,21 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_response_count_rejects_short_and_long() {
-        use cid_intention_filter::{encode_filter_request, FilterCell, FilterRequest};
+    fn test_handle_request_roundtrip_for_executor() {
+        use cid_intention_filter::{
+            decode_handle_request, encode_handle_request, HandleRequest, IntentionCell,
+        };
 
-        let req = encode_filter_request(&FilterRequest {
-            cells: vec![
-                FilterCell {
-                    out_point: vec![1],
-                    output: vec![2],
-                    data: vec![],
-                },
-                FilterCell {
-                    out_point: vec![3],
-                    output: vec![4],
-                    data: vec![],
-                },
-            ],
-        })
-        .unwrap();
-
-        assert!(matches!(
-            check_filter_response_count(&req, &[0]),
-            Err(ExecutorError::InvalidResponse(ref msg)) if msg.contains("count")
-        ));
-        assert!(matches!(
-            check_filter_response_count(&req, &[0, 0, 0]),
-            Err(ExecutorError::InvalidResponse(ref msg)) if msg.contains("count")
-        ));
-        assert!(check_filter_response_count(&req, &[0, 1]).is_ok());
-        assert!(check_filter_response_count(&[], &[]).is_ok());
+        let req = HandleRequest {
+            context: vec![0x01, 0x02],
+            intentions: vec![IntentionCell {
+                out_point: vec![1],
+                output: vec![2],
+                data: vec![],
+            }],
+        };
+        let bytes = encode_handle_request(&req).unwrap();
+        assert_eq!(decode_handle_request(&bytes).unwrap(), req);
     }
 
     #[test]
@@ -470,13 +462,17 @@ mod tests {
     }
 
     #[test]
-    fn test_real_binary_batch_bounds() {
+    fn test_real_binary_batch_plan_and_new_context() {
         let Some(binary) = load_process_binary() else {
             return;
         };
         let executor = ProcessExecutor::new(binary);
-        let (min, max) = executor.get_batch_bounds().expect("batch bounds");
-        assert_eq!((min, max), (1, 4));
+        let plan = executor.get_batch_plan().expect("batch plan");
+        assert_eq!(plan.max_intentions, 4);
+        assert_eq!(plan.handle_size, 4);
+        assert_eq!(plan.order, cid_intention_filter::Order::Asc);
+        let ctx = executor.new_context().expect("new_context");
+        assert!(!ctx.is_empty(), "example context is an encoded empty table");
     }
 
     #[test]
@@ -486,15 +482,15 @@ mod tests {
         };
         let executor = ProcessExecutor::new(binary);
 
-        // Empty draft (no intentions)
+        // Empty intentions → assemble returns none → convenience errors
         let result = executor.assemble_from_cells(&[]);
         assert!(
-            matches!(result, Err(ExecutorError::Incompatible(21))),
-            "should reject empty batch: {:?}",
+            matches!(result, Err(ExecutorError::InvalidResponse(_))),
+            "should skip empty round: {:?}",
             result
         );
 
-        // Count=5 (> BATCH_MAX)
+        // Count=5 (> max_intentions)
         let cells = make_assemble_cells(5);
         let result = executor.assemble_from_cells(&cells);
         assert!(
@@ -690,23 +686,53 @@ mod tests {
         ) -> Result<Vec<u8>, host_query::HostQueryError> {
             *self.last_get_cells_order.lock().unwrap() = Some(order);
             *self.last_get_cells_cursor.lock().unwrap() = Some(last_cursor.to_vec());
-            // Accept our opaque 12-byte cursor (or empty); ignore MockHost's
-            // fixed-width decode and return a page that carries the same cursor
-            // shape forward when more results remain.
-            let _ = (search_key, limit);
-            if !last_cursor.is_empty() && last_cursor != self.opaque_cursor.as_slice() {
+            // When the test drives an opaque cursor (non-empty, non-MockHost),
+            // keep the opaque-cursor probe behavior. Otherwise delegate to
+            // MockHost so assemble can discover the Process state cell.
+            if !last_cursor.is_empty() && last_cursor == self.opaque_cursor.as_slice() {
+                let page = host_query::Pagination {
+                    objects: vec![],
+                    last_cursor: Vec::new(),
+                };
+                return serde_molecule::to_vec(&page, false)
+                    .map_err(|_| host_query::HostQueryError::Encoding);
+            }
+            if !last_cursor.is_empty()
+                && last_cursor != self.opaque_cursor.as_slice()
+                && decode_is_opaque(last_cursor)
+            {
                 return Err(host_query::HostQueryError::InvalidArgs);
             }
-            let page = host_query::Pagination {
-                objects: vec![],
-                last_cursor: if last_cursor.is_empty() {
-                    self.opaque_cursor.clone()
-                } else {
-                    Vec::new()
-                },
-            };
-            serde_molecule::to_vec(&page, false).map_err(|_| host_query::HostQueryError::Encoding)
+            self.inner.get_cells(search_key, order, limit, last_cursor)
         }
+    }
+
+    fn decode_is_opaque(cursor: &[u8]) -> bool {
+        // MockHost accepts 0..=8 LE page offsets; longer cursors are opaque.
+        cursor.len() > 8
+    }
+
+    fn context_after_handle(
+        executor: &ProcessExecutor,
+        cells: &[DraftCell],
+    ) -> Result<Vec<u8>, ExecutorError> {
+        let intentions: Vec<cid_intention_filter::IntentionCell> = cells
+            .iter()
+            .filter(|c| cid_protocol::CidArgs::decode(&c.output.lock().args().raw_data()).is_ok())
+            .map(|c| cid_intention_filter::IntentionCell {
+                out_point: c.out_point.as_slice().to_vec(),
+                output: c.output.as_slice().to_vec(),
+                data: c.data.clone(),
+            })
+            .collect();
+        let context = executor.new_context()?;
+        let req = cid_intention_filter::HandleRequest {
+            context,
+            intentions,
+        };
+        let bytes = cid_intention_filter::encode_handle_request(&req)
+            .map_err(|e| ExecutorError::InvalidResponse(format!("encode handle: {:?}", e)))?;
+        executor.handle(&bytes)
     }
 
     #[test]
@@ -727,10 +753,11 @@ mod tests {
         }
         // Arc so we can assert recorded finds after assemble moves the host.
         let host = std::sync::Arc::new(RecordingHost::wrap(mock));
-        let draft = build_draft_tx(&cells);
+        let context = context_after_handle(&executor, &cells).expect("handle");
         let assembled = executor
-            .assemble(&draft, host.clone())
-            .expect("assemble with Arc custom HostQuery");
+            .assemble(&context, host.clone())
+            .expect("assemble with Arc custom HostQuery")
+            .expect("assemble should return a tx");
         assert!(!assembled.outputs.is_empty());
         assert!(
             host.finds.load(std::sync::atomic::Ordering::SeqCst) >= 2,
@@ -794,7 +821,9 @@ mod tests {
     }
 
     #[test]
-    fn assemble_rejects_typed_funding_before_process_state() {
+    fn assemble_ignores_unrelated_typed_cells_in_host() {
+        // Extra TYPE_ID cells in the host that do not match process_type_hash
+        // are ignored; assemble still spends Process + Intentions only.
         let Some(binary) = load_process_binary() else {
             return;
         };
@@ -808,51 +837,26 @@ mod tests {
             vec![],
         );
         cells.insert(0, funding);
-        let result = executor.assemble_from_cells(&cells);
-        assert!(
-            matches!(result, Err(ExecutorError::Incompatible(38))),
-            "expected UnsupportedFundingLock, got {result:?}"
-        );
+        let assembled = executor
+            .assemble_from_cells(&cells)
+            .expect("unrelated TYPE_ID cell must not block assemble");
+        assert_eq!(assembled.inputs.len(), 2, "process + one intention");
     }
 
     #[test]
-    fn test_assemble_preserves_input_since() {
-        use ckb_types::packed::{CellInput, RawTransaction, Transaction};
-
+    fn test_assemble_inputs_use_zero_since() {
         let Some(binary) = load_process_binary() else {
             return;
         };
         let executor = ProcessExecutor::new(binary);
-        let mut cells = make_assemble_cells(1);
-        let since = 0x0100_0000_0000_00FFu64;
-        let host = MockHost::new();
-        host.insert_block_hash(0, [0xAB; 32]);
-        for cell in &cells {
-            host.insert_cell(
-                cell.out_point.clone(),
-                cell.output.clone(),
-                cell.data.clone(),
-            );
+        let cells = make_assemble_cells(1);
+        let assembled = executor
+            .assemble_from_cells(&cells)
+            .expect("assemble");
+        for input in &assembled.inputs {
+            let since: u64 = input.since().unpack();
+            assert_eq!(since, 0, "new assemble builds inputs with since=0");
         }
-        let inputs: Vec<CellInput> = cells
-            .drain(..)
-            .enumerate()
-            .map(|(i, c)| {
-                let mut b = CellInput::new_builder().previous_output(c.out_point);
-                if i == 0 {
-                    b = b.since(since.pack());
-                }
-                b.build()
-            })
-            .collect();
-        let draft = Transaction::new_builder()
-            .raw(RawTransaction::new_builder().inputs(inputs.pack()).build())
-            .build()
-            .as_slice()
-            .to_vec();
-        let assembled = executor.assemble(&draft, host).expect("assemble");
-        let got: u64 = assembled.inputs[0].since().unpack();
-        assert_eq!(got, since, "assemble must preserve CellInput.since");
     }
 
     #[test]

@@ -52,8 +52,9 @@ cinnabar_main!(
     Context,
     (TREE_ROOT, verify::Root),
     SSRI {
+        "Process.new_context" => ssri::new_context_handler,
         "Process.batch" => ssri::batch_handler,
-        "Process.filter" => ssri::filter_handler,
+        "Process.handle" => ssri::handle_handler,
         "Process.assemble" => ssri::assemble_handler,
     },
 );

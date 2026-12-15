@@ -7,17 +7,21 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_filter_request, encode_filter_response, read_capped_from, FILTER_ACCEPTED,
-    FILTER_STDIN_MAX,
+    decode_handle_request, encode_batch_plan, read_capped_from, BatchPlan, FILTER_ACCEPTED,
+    HANDLE_STDIN_MAX, IntentionCell, Order,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
-use cid_protocol::CidArgs;
+use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
-use ckb_std::ckb_types::packed::{Byte32, Bytes, CellOutput, RawTransaction, Script, Transaction};
+use ckb_ssri_std::indexer::{Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey};
+use ckb_std::ckb_types::packed::{
+    Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
+};
 use ckb_std::ckb_types::prelude::*;
+use serde::{Deserialize, Serialize};
 
-const BATCH_MIN: u32 = 1;
 const BATCH_MAX: u32 = 4;
+const HANDLE_SIZE: u32 = 4;
 
 const SHANNONS_PER_BYTE: u64 = 100_000_000;
 
@@ -27,164 +31,146 @@ const DEFAULT_LOCK_CODE_HASH: [u8; 32] = [
     0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
 ];
 
-/// SSRI handler for Process.batch
-/// Returns (batch_min, batch_max) as 8 bytes little-endian
+/// Process-owned assemble context (opaque to the sequencer).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+struct ExampleContext {
+    #[serde(with = "serde_molecule::dynvec_serde")]
+    intentions: Vec<IntentionCell>,
+}
+
+fn encode_context(ctx: &ExampleContext) -> Result<Vec<u8>, ProcessError> {
+    serde_molecule::to_vec(ctx, false).map_err(|_| ProcessError::ReadFailed)
+}
+
+fn decode_context(bytes: &[u8]) -> Result<ExampleContext, ProcessError> {
+    if bytes.is_empty() {
+        return Ok(ExampleContext::default());
+    }
+    serde_molecule::from_slice(bytes, false).map_err(|_| ProcessError::ReadFailed)
+}
+
+/// SSRI handler for `Process.new_context` — empty stdin, initial context bytes.
+pub fn new_context_handler(
+    _src: &SsriSource,
+    _args: SsriArgs,
+) -> core::result::Result<Vec<u8>, ProcessError> {
+    encode_context(&ExampleContext::default())
+}
+
+/// SSRI handler for `Process.batch` — empty stdin, molecule [`BatchPlan`].
 pub fn batch_handler(
     _src: &SsriSource,
     _args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let mut output = Vec::with_capacity(8);
-    output.extend_from_slice(&BATCH_MIN.to_le_bytes());
-    output.extend_from_slice(&BATCH_MAX.to_le_bytes());
-    Ok(output)
+    encode_batch_plan(&BatchPlan {
+        max_intentions: BATCH_MAX,
+        order: Order::Asc,
+        handle_size: HANDLE_SIZE,
+    })
+    .map_err(|_| ProcessError::ReadFailed)
 }
 
-/// SSRI handler for `Process.filter`.
+/// SSRI handler for `Process.handle`.
 ///
-/// Stdin: [`cid_intention_filter::FilterRequest`] bytes (`encode_filter_request`).
-/// Stdout: `count:u32 LE || reason:i8 * count` (request order).
+/// Stdin: molecule [`cid_intention_filter::HandleRequest`].
+/// Stdout: updated opaque context bytes.
 ///
-/// Per-cell; never aborts the batch because one cell fails. Judges **Process
-/// business compliance only** (malformed cell/digest, asset, deposit, …).
-/// Callers **must route first** via `intention_process_type_id` — this handler
-/// does not verify CID Type-ID ownership.
-///
-/// Filter has no Process state / `load_script()`, so it cannot exclude
-/// beneficiaries that reuse the Process lock `code_hash` (Verify / assemble
-/// do). Sequencers that know the live Process lock identity should pre-check
-/// with `classify_intention_excluding_process_lock(..., Some(code_hash))`.
-pub fn filter_handler(
+/// Classifies each Intention for business compliance and keeps accepted cells
+/// in context (up to `BATCH_MAX`). Does not use host queries.
+pub fn handle_handler(
     _src: &SsriSource,
     _args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let raw = read_stdin_capped(FILTER_STDIN_MAX)?;
-    // Empty stdin → empty batch (count 0), not a hard error.
-    if raw.is_empty() {
-        return encode_filter_response(&[]).map_err(|_| ProcessError::ReadFailed);
+    let raw = read_stdin_capped(HANDLE_STDIN_MAX)?;
+    let req = decode_handle_request(&raw).map_err(|_| ProcessError::ReadFailed)?;
+    let mut ctx = decode_context(&req.context)?;
+    for cell in &req.intentions {
+        if ctx.intentions.len() as u32 >= BATCH_MAX {
+            return Err(ProcessError::IncompatibleBatch);
+        }
+        let reason = classify_packed_intention(&cell.output, &cell.data);
+        if reason == FILTER_ACCEPTED {
+            ctx.intentions.push(cell.clone());
+        }
     }
-    let req = decode_filter_request(&raw).map_err(|_| ProcessError::ReadFailed)?;
-    let mut reasons = Vec::with_capacity(req.cells.len());
-    for cell in &req.cells {
-        reasons.push(classify_packed_intention(&cell.output, &cell.data));
-    }
-    encode_filter_response(&reasons).map_err(|_| ProcessError::ReadFailed)
-}
-
-struct LoadedInput {
-    cell: HostCell,
+    encode_context(&ctx)
 }
 
 struct IntentionView {
+    out_point: OutPoint,
     capacity: u64,
     lock_args: Vec<u8>,
     data: Vec<u8>,
     type_script: Option<Script>,
 }
 
-/// SSRI handler for Process.assemble
+/// SSRI handler for `Process.assemble`.
 ///
-/// Stdin: packed molecule `Transaction` draft (Intention + Process state inputs;
-/// caller supplies cell_deps the Process documents — CID, Process, and any xUDT
-/// code). Guest resolves inputs via host queries and returns a complete
-/// molecule `Transaction` the backend submits unchanged.
-///
-/// Business classification matches `Process.filter` (deposit / asset / digest).
-/// CID Type-ID ownership is not re-checked (Sequencer routes before assemble).
-/// All Intentions must share one `process_type_hash` equal to this Process's
-/// TYPE_ID script hash (bd11d44 assemble behaviour — no CID Type ID input).
+/// Stdin: opaque context bytes. Stdout: empty = skip this round; otherwise a
+/// complete molecule `Transaction`. Resolves Process state via host `get_cells`
+/// (TYPE_ID prefix search matched to Intention `process_type_hash`).
 pub fn assemble_handler(
     _src: &SsriSource,
     _args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let draft_bytes = read_stdin()?;
-    let draft = Transaction::from_slice(&draft_bytes).map_err(|_| ProcessError::ReadFailed)?;
-    let raw = draft.raw();
-
-    let mut loaded = Vec::new();
-    for input in raw.inputs().into_iter() {
-        let cell = host::get_cell_by_out_point(&input.previous_output())?;
-        loaded.push(LoadedInput { cell });
+    let context_bytes = read_stdin_capped(HANDLE_STDIN_MAX)?;
+    let ctx = decode_context(&context_bytes)?;
+    if ctx.intentions.is_empty() {
+        return Ok(Vec::new());
     }
 
     // Tip probe so backends exercise header/tip host queries during assemble.
     let _ = host::block_hash(0);
 
-    let mut intention_idxs = Vec::new();
-    let mut process_idx: Option<usize> = None;
     let mut process_type_hash: Option<[u8; 32]> = None;
-
-    for (idx, item) in loaded.iter().enumerate() {
-        let lock = item.cell.output.lock();
-        let args = lock.args().raw_data();
-        if let Ok(cid) = CidArgs::decode(&args) {
-            // bd11d44: every Intention in the draft shares one process_type_hash.
-            if let Some(expected) = process_type_hash {
-                if cid.process_type_hash != expected {
-                    return Err(ProcessError::IncompatibleBatch);
-                }
-            } else {
-                process_type_hash = Some(cid.process_type_hash);
+    let mut intention_ops = Vec::with_capacity(ctx.intentions.len());
+    for cell in &ctx.intentions {
+        let op = OutPoint::from_slice(&cell.out_point).map_err(|_| ProcessError::ReadFailed)?;
+        intention_ops.push(op);
+        let output = CellOutput::from_slice(&cell.output).map_err(|_| ProcessError::ReadFailed)?;
+        let cid = CidArgs::decode(&output.lock().args().raw_data())
+            .map_err(|_| ProcessError::IncompatibleBatch)?;
+        if let Some(expected) = process_type_hash {
+            if cid.process_type_hash != expected {
+                return Err(ProcessError::IncompatibleBatch);
             }
-            intention_idxs.push(idx);
-        } else if item.cell.output.type_().is_some() {
-            // Candidate Process state cell (TYPE_ID type); keep the first.
-            if process_idx.is_none() {
-                process_idx = Some(idx);
-            }
+        } else {
+            process_type_hash = Some(cid.process_type_hash);
         }
     }
-
-    let count = intention_idxs.len() as u32;
-    if !(BATCH_MIN..=BATCH_MAX).contains(&count) {
+    let process_type_hash = process_type_hash.ok_or(ProcessError::IncompatibleBatch)?;
+    let count = intention_ops.len() as u32;
+    if count == 0 || count > BATCH_MAX {
         return Err(ProcessError::IncompatibleBatch);
     }
 
-    let process_idx = process_idx.ok_or(ProcessError::ReadFailed)?;
-    // Only the Process state and Intentions have corresponding outputs.
-    // Extra inputs would otherwise add their entire capacity to the fee.
-    if loaded.len() != 1 + intention_idxs.len() {
-        return Err(ProcessError::UnsupportedFundingLock);
-    }
+    let (process_op, process_cell) = find_process_state(process_type_hash)?;
 
-    let process = &loaded[process_idx];
-    // bd11d44: that shared process_type_hash must equal this Process TYPE_ID.
-    if let Some(pth) = process_type_hash {
-        let typ = process
-            .cell
-            .output
-            .type_()
-            .to_opt()
-            .ok_or(ProcessError::ReadFailed)?;
-        let hash: [u8; 32] = typ.calc_script_hash().unpack();
-        if hash != pth {
+    let expected_cid = ProcessLockArgs::decode(&process_cell.output.lock().args().raw_data())
+        .map_err(|_| ProcessError::ProcessLockArgsInvalid)?;
+    let process_lock_code: [u8; 32] = process_cell.output.lock().code_hash().unpack();
+
+    let mut intentions = Vec::with_capacity(intention_ops.len());
+    for op in &intention_ops {
+        let item = host::get_cell_by_out_point(op)?;
+        let lock = item.output.lock();
+        let live_cid = CidArgs::decode(&lock.args().raw_data())
+            .map_err(|_| ProcessError::IncompatibleBatch)?;
+        if live_cid.process_type_hash != process_type_hash {
             return Err(ProcessError::IncompatibleBatch);
         }
-    }
-
-    // CID lock identity from Process state lock args (no backend CID Type ID).
-    let expected_cid = ProcessLockArgs::decode(&process.cell.output.lock().args().raw_data())
-        .map_err(|_| ProcessError::ProcessLockArgsInvalid)?;
-
-    // Business classify + forbid beneficiaries locked to this Process binary
-    // (parity with on-chain claim_output / is_example_process_lock).
-    // Intention lock must also match embedded CID identity.
-    let process_lock_code: [u8; 32] = process.cell.output.lock().code_hash().unpack();
-    let mut intentions = Vec::with_capacity(intention_idxs.len());
-    for &idx in &intention_idxs {
-        let item = &loaded[idx];
-        let lock = item.cell.output.lock();
         let code_hash: [u8; 32] = lock.code_hash().unpack();
         let hash_type: u8 = lock.hash_type().into();
         if !expected_cid.matches_intention_lock(&code_hash, hash_type) {
             return Err(ProcessError::CidLockMismatch);
         }
-        let capacity: u64 = item.cell.output.capacity().unpack();
-        let type_script = item.cell.output.type_().to_opt();
+        let capacity: u64 = item.output.capacity().unpack();
+        let type_script = item.output.type_().to_opt();
         let reason = classify_live_intention_excluding(
             &lock,
             capacity,
             type_script.as_ref(),
-            &item.cell.data,
+            &item.data,
             Some(&process_lock_code),
         );
         if reason != FILTER_ACCEPTED {
@@ -193,31 +179,41 @@ pub fn assemble_handler(
             );
         }
         intentions.push(IntentionView {
+            out_point: op.clone(),
             capacity,
             lock_args: lock.args().raw_data().to_vec(),
-            data: item.cell.data.clone(),
+            data: item.data.clone(),
             type_script,
         });
     }
 
-    // Preserve draft inputs as-is, including their since values.
-    let input_count = raw.inputs().len();
+    // inputs: Process state first, then Intentions (since = 0).
+    let mut inputs = Vec::with_capacity(1 + intentions.len());
+    inputs.push(
+        CellInput::new_builder()
+            .previous_output(process_op)
+            .build(),
+    );
+    for intention in &intentions {
+        inputs.push(
+            CellInput::new_builder()
+                .previous_output(intention.out_point.clone())
+                .build(),
+        );
+    }
+    let input_count = inputs.len();
     let empty_witnesses = || -> Vec<Bytes> { (0..input_count).map(|_| Bytes::default()).collect() };
 
-    // First pass: same Process capacity to size the tx for fee estimation.
     let mut outputs = Vec::with_capacity(1 + intentions.len());
     let mut outputs_data = Vec::with_capacity(1 + intentions.len());
-    outputs.push(process.cell.output.clone());
-    outputs_data.push(process.cell.data.clone());
+    outputs.push(process_cell.output.clone());
+    outputs_data.push(process_cell.data.clone());
     push_beneficiaries(&mut outputs, &mut outputs_data, &intentions);
 
     let sized = Transaction::new_builder()
         .raw(
             RawTransaction::new_builder()
-                .version(raw.version())
-                .cell_deps(raw.cell_deps())
-                .header_deps(raw.header_deps())
-                .inputs(raw.inputs())
+                .inputs(inputs.clone().pack())
                 .outputs(outputs.pack())
                 .outputs_data(outputs_data.into_iter().map(Bytes::from).pack())
                 .build(),
@@ -225,10 +221,9 @@ pub fn assemble_handler(
         .witnesses(empty_witnesses().pack())
         .build();
 
-    // Weight matches CKB `serialized_size_in_block` (= molecule len + 4).
     let fee = fee_from_tx_molecule_len(sized.as_slice().len() as u64);
-    let process_cap: u64 = process.cell.output.capacity().unpack();
-    let occupied = occupied_capacity_shannons(&process.cell.output, process.cell.data.len());
+    let process_cap: u64 = process_cell.output.capacity().unpack();
+    let occupied = occupied_capacity_shannons(&process_cell.output, process_cell.data.len());
     let recreate_cap = process_cap
         .checked_sub(fee)
         .ok_or(ProcessError::CapacityInsufficient)?;
@@ -236,8 +231,7 @@ pub fn assemble_handler(
         return Err(ProcessError::CapacityInsufficient);
     }
 
-    let recreate = process
-        .cell
+    let recreate = process_cell
         .output
         .clone()
         .as_builder()
@@ -247,16 +241,13 @@ pub fn assemble_handler(
     let mut outputs = Vec::with_capacity(1 + intentions.len());
     let mut outputs_data = Vec::with_capacity(1 + intentions.len());
     outputs.push(recreate);
-    outputs_data.push(process.cell.data.clone());
+    outputs_data.push(process_cell.data.clone());
     push_beneficiaries(&mut outputs, &mut outputs_data, &intentions);
 
     let tx = Transaction::new_builder()
         .raw(
             RawTransaction::new_builder()
-                .version(raw.version())
-                .cell_deps(raw.cell_deps())
-                .header_deps(raw.header_deps())
-                .inputs(raw.inputs())
+                .inputs(inputs.pack())
                 .outputs(outputs.pack())
                 .outputs_data(outputs_data.into_iter().map(Bytes::from).pack())
                 .build(),
@@ -264,6 +255,50 @@ pub fn assemble_handler(
         .witnesses(empty_witnesses().pack())
         .build();
     Ok(tx.as_slice().to_vec())
+}
+
+fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
+    let search_key = SearchKey {
+        script: IndexerScript {
+            code_hash: TYPE_ID_CODE_HASH,
+            hash_type: 1,
+            args: Vec::new(),
+        },
+        script_type: ScriptType::Type,
+        script_search_mode: None, // prefix default
+        filter: None,
+        with_data: Some(false),
+        group_by_transaction: None,
+    };
+    let mut cursor: Vec<u8> = Vec::new();
+    loop {
+        let page =
+            host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
+        for cell in &page.objects {
+            let op = OutPoint::new_builder()
+                .tx_hash(
+                    Byte32::from_slice(&cell.out_point.tx_hash)
+                        .map_err(|_| ProcessError::HostQueryFailed)?,
+                )
+                .index(cell.out_point.index)
+                .build();
+            let live = host::get_cell_by_out_point(&op)?;
+            let typ = live
+                .output
+                .type_()
+                .to_opt()
+                .ok_or(ProcessError::HostQueryFailed)?;
+            let hash: [u8; 32] = typ.calc_script_hash().unpack();
+            if hash == process_type_hash {
+                return Ok((op, live));
+            }
+        }
+        if page.last_cursor.is_empty() {
+            break;
+        }
+        cursor = page.last_cursor;
+    }
+    Err(ProcessError::ReadFailed)
 }
 
 fn push_beneficiaries(
@@ -293,12 +328,7 @@ fn occupied_capacity_shannons(output: &CellOutput, data_len: usize) -> u64 {
     bytes as u64 * SHANNONS_PER_BYTE
 }
 
-fn read_stdin() -> Result<Vec<u8>, ProcessError> {
-    read_stdin_capped(16384)
-}
-
 fn read_stdin_capped(max: usize) -> Result<Vec<u8>, ProcessError> {
-    // Accept exactly `max` bytes; reject only payloads larger than `max`.
     read_capped_from(max, |dst| {
         ckb_std::syscalls::read(0, dst).map_err(|_| cid_intention_filter::CappedReadError::Read)
     })

@@ -1,6 +1,6 @@
 //! Example Process deposit + Intention classification policy (Process-owned).
 //!
-//! Single source of truth for **business** rules shared by `Process.filter`,
+//! Single source of truth for **business** rules shared by `Process.handle`,
 //! `Process.assemble`, and on-chain Verify (deposit floor, supported assets,
 //! digest/beneficiary shape, fee budget). Protocol / CID impose no Intention
 //! or deposit floor.
@@ -10,8 +10,8 @@
 //! Intention locks without a backend-supplied CID Type ID.
 //!
 //! **Sequencer routing** still uses
-//! [`cid_intention_filter::intention_belongs_to_process`] before `Process.filter`
-//! (filter itself stays business-only and does not read Process state).
+//! [`cid_intention_filter::intention_belongs_to_process`] before `Process.handle`
+//! (handle itself stays business-only and does not read Process state).
 
 #![no_std]
 

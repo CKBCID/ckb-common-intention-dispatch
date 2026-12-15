@@ -1,8 +1,8 @@
 //! Intention ownership / Process Type ID extraction (Process-independent).
 //!
 //! Used by the **Sequencer** to group scanned Intentions by Process Type ID
-//! before calling each Process's `Process.filter`. CID Type-ID ownership is
-//! **solely** the Sequencer's responsibility — `Process.filter` does not use
+//! before calling each Process's `Process.handle`. CID Type-ID ownership is
+//! **solely** the Sequencer's responsibility — `Process.handle` does not use
 //! these helpers. Assemble still requires Intentions share one
 //! `process_type_hash` equal to the Process TYPE_ID (bd11d44; no CID Type ID).
 //! On-chain Process Verify keeps its own `ours_prefix` scoping.

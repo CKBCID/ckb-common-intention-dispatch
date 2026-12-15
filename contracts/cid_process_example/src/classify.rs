@@ -1,4 +1,4 @@
-//! Shared Intention **business** classification for filter / assemble / verify.
+//! Shared Intention **business** classification for handle / assemble / verify.
 //!
 //! Wraps `cid_process_example_policy::classify_intention` with packed cell
 //! parsing. Does **not** check CID Type-ID ownership — Sequencer routes first;
@@ -27,7 +27,7 @@ fn packed_to_cid_script(script: &Script) -> CidScript {
 
 /// Classify one packed Intention cell for Process business rules only.
 ///
-/// `process_lock_code_hash` is `None` for `Process.filter` (no state / no
+/// `process_lock_code_hash` is `None` for `Process.handle` (no state / no
 /// `load_script()`). Assemble / Verify pass the Process lock `code_hash`.
 pub fn classify_packed_intention(output_bytes: &[u8], data: &[u8]) -> i8 {
     classify_packed_intention_excluding(output_bytes, data, None)

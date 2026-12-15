@@ -136,13 +136,14 @@ rejects a smaller effective capacity before signing. See the
 [upgrade steps](docs/process-example-usage.md#upgrading-an-existing-process-deployment)
 (parallel deploy with a new Process code Type ID — do not replace in place).
 
-**Intention filter (Sequencer):** Host crate `cid-intention-filter` (kept out of
+**Intention handle (Sequencer):** Host crate `cid-intention-filter` (kept out of
 `cid-protocol` so the CID lock binary stays byte-stable) provides
 `intention_process_type_id` / `intention_belongs_to_process` for **Sequencer
-routing** (ownership is Sequencer-only) and `Process.filter` wire framing.
-Each Process exposes SSRI `Process.filter` for **business compliance**
-(deposit / asset / digest) after routing — the filter does not re-check
-ownership. Flow: scan → route → filter → assemble. See
+routing** (ownership is Sequencer-only) and `Process.batch` / `Process.handle`
+wire framing (`BatchPlan`, `HandleRequest` via serde_molecule). Each Process
+exposes `new_context` / `batch` / `handle` / `assemble`. Handle judges
+**business compliance** after routing — it does not re-check ownership.
+Flow: new_context → batch → scan → handle → assemble. See
 [docs/ssri-backend-interface.md](docs/ssri-backend-interface.md).
 
 ## Build and test

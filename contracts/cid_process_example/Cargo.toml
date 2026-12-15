@@ -10,6 +10,8 @@ cid-protocol = { path = "../../protocol" }
 cid-process-example-policy = { path = "../../crates/cid-process-example-policy" }
 cid-intention-filter = { path = "../../crates/cid-intention-filter" }
 ckb-ssri-std = { workspace = true }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_molecule = { version = "1.1", default-features = false, features = ["alloc"] }
 
 [features]
 default = []

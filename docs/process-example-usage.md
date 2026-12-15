@@ -36,13 +36,13 @@ cd tests && cargo test process_example -- --nocapture
 
 ## SSRI
 
-- **Process.batch** — `(min, max)` = `(1, 4)` as 8 LE bytes  
-- **Process.assemble** — stdin = molecule `Transaction` draft (Intention +
-  Process inputs and required code `cell_deps`); stdout = complete molecule
-  `Transaction` (inputs, outputs, outputs_data, cell_deps, header_deps,
-  witnesses). Cells are loaded via ckb-ssri-std host queries
-  (`find_cell_by_out_point`, …). Extra funding inputs return
-  `UnsupportedFundingLock` (38). The Process state pays the fee.
+- **Process.new_context** — empty stdin; opaque initial context bytes  
+- **Process.batch** — molecule `BatchPlan { max_intentions: 4, order: Asc, handle_size: 4 }`  
+- **Process.handle** — molecule `HandleRequest { context, intentions }`; returns
+  updated opaque context (keeps business-accepted Intentions)  
+- **Process.assemble** — stdin = context bytes; empty stdout = skip round;
+  otherwise complete molecule `Transaction`. Process state is found via host
+  `get_cells` (TYPE_ID). The Process state pays the fee.
 
 ## On-chain verification (Process **lock**)
 
@@ -91,18 +91,20 @@ Process TYPE_ID whose lock `code_hash`/`hash_type` differ → `CidLockMismatch`
 | 40 | `CidLockMismatch` (Intention lock ≠ CID identity in Process lock args) |
 | 41 | `ProcessLockArgsInvalid` (malformed Process state lock args) |
 
-## Intention filter (`Process.filter`)
+## Intention handle (`Process.handle`)
 
-SSRI method for the Sequencer to pre-select Intentions before assemble:
+Sequencer tick: `new_context` → `batch` → scan → `handle` (chunks) → `assemble`:
 
 1. Sequencer **routes** with `cid_intention_filter::intention_process_type_id`
    / `intention_belongs_to_process` (ownership is Sequencer-only).
-2. Calls `Process.filter` (host: `process_filter`) on the routed batch.
-3. Filter judges **business compliance only** (deposit / asset / digest) from
-   `cid-process-example-policy` — it does **not** re-check ownership.
-4. Assemble only the accepted cells.
+2. Calls `Process.handle` (host: `process_handle`) with context + Intention
+   chunks sized by `BatchPlan.handle_size`.
+3. Handle judges **business compliance only** (deposit / asset / digest) from
+   `cid-process-example-policy` — it does **not** re-check ownership — and
+   keeps accepted cells in opaque context.
+4. `Process.assemble` builds a tx from context (or returns none to skip).
 
-Reason codes and wire format: [ssri-backend-interface.md](ssri-backend-interface.md).
+Wire format: [ssri-backend-interface.md](ssri-backend-interface.md).
 
 ## CKB deposit minimum (Intention consume)
 

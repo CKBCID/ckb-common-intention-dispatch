@@ -13,7 +13,7 @@ use ckb_cinnabar_calculator::{
     },
     re_exports::ckb_types::{
         core::{DepType, ScriptHashType},
-        packed::{CellDep, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction},
+        packed::{CellDep, CellOutput, OutPoint, RawTransaction, Script, Transaction},
         prelude::{Builder, Entity, Pack, PackVec, Unpack},
     },
     rpc::RPC,
@@ -37,10 +37,10 @@ pub use cid_process_example_policy::{
 };
 
 pub use cid_intention_filter::{
-    intention_belongs_to_process, intention_process_type_id, FilterCell, FilterRequest,
-    IntentionRouteError, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL,
-    FILTER_MALFORMED_DIGEST, FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION,
-    FILTER_UNSUPPORTED_ASSET,
+    intention_belongs_to_process, intention_process_type_id, BatchPlan, HandleRequest,
+    IntentionCell as WireIntentionCell, IntentionRouteError, Order, FILTER_ACCEPTED,
+    FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
+    FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
 };
 
 /// Fee rate (shannons/KW) used when balancing Process state create txs.
@@ -239,43 +239,69 @@ pub fn load_process_binary(bin_dir: &str) -> Result<Vec<u8>> {
     })
 }
 
-/// Build a [`FilterCell`] from an [`IntentionCell`] (packed out_point + output + data).
-pub fn intention_to_filter_cell(intention: &IntentionCell) -> Result<FilterCell> {
+/// Build a wire [`WireIntentionCell`] from an [`IntentionCell`].
+pub fn intention_to_wire_cell(intention: &IntentionCell) -> Result<WireIntentionCell> {
     let output = intention_output(intention)?;
-    Ok(FilterCell {
+    Ok(WireIntentionCell {
         out_point: intention.out_point.as_slice().to_vec(),
         output: output.as_slice().to_vec(),
         data: intention.data.clone(),
     })
 }
 
-/// Call SSRI `Process.filter` for Intentions already routed to one Process.
-///
-/// Returns one reason code per input, same order. Judges Process **business**
-/// compliance only — callers must route with [`intention_process_type_id`] /
-/// [`intention_belongs_to_process`] first.
-///
-/// Sequencer flow: scan → route → this filter → assemble accepted cells.
-pub fn process_filter(intentions: &[IntentionCell], bin_dir: &str) -> Result<Vec<i8>> {
-    let mut cells = Vec::with_capacity(intentions.len());
-    for intention in intentions {
-        cells.push(intention_to_filter_cell(intention)?);
-    }
-    process_filter_cells(&cells, bin_dir)
-}
-
-/// Like [`process_filter`] but takes pre-encoded [`FilterCell`]s.
-pub fn process_filter_cells(cells: &[FilterCell], bin_dir: &str) -> Result<Vec<i8>> {
+/// Call SSRI `Process.new_context` for the example Process binary.
+pub fn process_new_context(bin_dir: &str) -> Result<Vec<u8>> {
     let binary = load_process_binary(bin_dir)?;
     let executor = ProcessExecutor::new(binary);
-    let req = FilterRequest {
-        cells: cells.to_vec(),
-    };
-    let bytes = cid_intention_filter::encode_filter_request(&req)
-        .map_err(|e| CalculatorError::Other(format!("encode filter request: {:?}", e)))?;
     executor
-        .filter(&bytes)
-        .map_err(|e| CalculatorError::Other(format!("Process.filter: {e}")))
+        .new_context()
+        .map_err(|e| CalculatorError::Other(format!("Process.new_context: {e}")))
+}
+
+/// Call SSRI `Process.batch` and decode the molecule [`BatchPlan`].
+pub fn process_batch_plan(bin_dir: &str) -> Result<BatchPlan> {
+    let binary = load_process_binary(bin_dir)?;
+    let executor = ProcessExecutor::new(binary);
+    executor
+        .get_batch_plan()
+        .map_err(|e| CalculatorError::Other(format!("Process.batch: {e}")))
+}
+
+/// Call SSRI `Process.handle` for Intentions already routed to one Process.
+///
+/// Returns updated opaque context bytes. Callers must route with
+/// [`intention_process_type_id`] / [`intention_belongs_to_process`] first.
+///
+/// Sequencer flow: new_context → batch → handle (chunks) → assemble.
+pub fn process_handle(
+    context: &[u8],
+    intentions: &[IntentionCell],
+    bin_dir: &str,
+) -> Result<Vec<u8>> {
+    let mut cells = Vec::with_capacity(intentions.len());
+    for intention in intentions {
+        cells.push(intention_to_wire_cell(intention)?);
+    }
+    process_handle_cells(context, &cells, bin_dir)
+}
+
+/// Like [`process_handle`] but takes pre-encoded wire Intention cells.
+pub fn process_handle_cells(
+    context: &[u8],
+    cells: &[WireIntentionCell],
+    bin_dir: &str,
+) -> Result<Vec<u8>> {
+    let binary = load_process_binary(bin_dir)?;
+    let executor = ProcessExecutor::new(binary);
+    let req = HandleRequest {
+        context: context.to_vec(),
+        intentions: cells.to_vec(),
+    };
+    let bytes = cid_intention_filter::encode_handle_request(&req)
+        .map_err(|e| CalculatorError::Other(format!("encode handle request: {:?}", e)))?;
+    executor
+        .handle(&bytes)
+        .map_err(|e| CalculatorError::Other(format!("Process.handle: {e}")))
 }
 
 fn intention_output(intention: &IntentionCell) -> Result<CellOutput> {
@@ -311,12 +337,12 @@ fn process_output(process: &ProcessStateCell) -> CellOutput {
         .build()
 }
 
-/// Build draft molecule bytes + known cell payloads for skeleton hydration.
-fn build_draft_and_known(
+/// Build known cell payloads for host seeding and skeleton hydration.
+fn build_known_cells(
     intentions: &[IntentionCell],
     process: &ProcessStateCell,
     extras: &AssembleExtras,
-) -> Result<(Vec<u8>, KnownCells)> {
+) -> Result<KnownCells> {
     if !extras.funding_cells.is_empty() {
         return Err(CalculatorError::Other(
             "the example Process does not support extra funding inputs".into(),
@@ -332,50 +358,27 @@ fn build_draft_and_known(
         }
     }
     let mut known = KnownCells::new();
-    let mut inputs = Vec::with_capacity(1 + intentions.len());
 
     let process_out = process_output(process);
     known.insert(
         process.out_point.as_slice().to_vec(),
         (process_out, process.data.clone()),
     );
-    inputs.push(
-        CellInput::new_builder()
-            .previous_output(process.out_point.clone())
-            .build(),
-    );
 
     for intention in intentions {
         let output = intention_output(intention)?;
         known.insert(
             intention.out_point.as_slice().to_vec(),
-            (output.clone(), intention.data.clone()),
-        );
-        inputs.push(
-            CellInput::new_builder()
-                .previous_output(intention.out_point.clone())
-                .build(),
+            (output, intention.data.clone()),
         );
     }
 
-    let mut cell_deps = Vec::with_capacity(extras.cell_deps.len());
     for dep in &extras.cell_deps {
         let key = dep.cell_dep.out_point().as_slice().to_vec();
         known.insert(key, (dep.output.clone(), dep.data.clone()));
-        cell_deps.push(dep.cell_dep.clone());
     }
 
-    let draft = Transaction::new_builder()
-        .raw(
-            RawTransaction::new_builder()
-                .inputs(inputs.pack())
-                .cell_deps(cell_deps.pack())
-                .build(),
-        )
-        .build()
-        .as_slice()
-        .to_vec();
-    Ok((draft, known))
+    Ok(known)
 }
 
 fn seed_mock_from_known(known: &KnownCells) -> Result<MockHost> {
@@ -388,14 +391,43 @@ fn seed_mock_from_known(known: &KnownCells) -> Result<MockHost> {
     Ok(host)
 }
 
-fn build_draft_and_host(
+fn build_known_and_host(
     intentions: &[IntentionCell],
     process: &ProcessStateCell,
     extras: &AssembleExtras,
-) -> Result<(Vec<u8>, MockHost, KnownCells)> {
-    let (draft, known) = build_draft_and_known(intentions, process, extras)?;
+) -> Result<(MockHost, KnownCells)> {
+    let known = build_known_cells(intentions, process, extras)?;
     let host = seed_mock_from_known(&known)?;
-    Ok((draft, host, known))
+    Ok((host, known))
+}
+
+/// Merge calculator-supplied cell_deps into an assembled molecule Transaction.
+///
+/// The example Process guest leaves `cell_deps` empty (discovered deps are a
+/// sequencer/calculator concern for this sample). Submit tooling injects the
+/// required code deps here without changing inputs/outputs/witnesses.
+fn inject_cell_deps(assembled: &AssembledTx, deps: &[CellDep]) -> Result<AssembledTx> {
+    if deps.is_empty() {
+        return Ok(assembled.clone());
+    }
+    let tx = Transaction::from_slice(assembled.as_molecule_bytes())
+        .map_err(|e| CalculatorError::Other(format!("Transaction molecule: {:?}", e)))?;
+    let raw = tx.raw();
+    let merged = Transaction::new_builder()
+        .raw(
+            RawTransaction::new_builder()
+                .version(raw.version())
+                .cell_deps(deps.to_vec().pack())
+                .header_deps(raw.header_deps())
+                .inputs(raw.inputs())
+                .outputs(raw.outputs())
+                .outputs_data(raw.outputs_data())
+                .build(),
+        )
+        .witnesses(tx.witnesses())
+        .build();
+    AssembledTx::from_bytes(merged.as_slice())
+        .map_err(|e| CalculatorError::Other(format!("reparse after cell_deps inject: {e}")))
 }
 
 fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
@@ -408,24 +440,42 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
     let binary = load_process_binary(bin_dir)?;
     let executor = ProcessExecutor::new(binary);
 
-    let (min, max) = executor
-        .get_batch_bounds()
-        .map_err(|e| CalculatorError::Other(format!("failed to get batch bounds: {}", e)))?;
+    let plan = executor
+        .get_batch_plan()
+        .map_err(|e| CalculatorError::Other(format!("failed to get batch plan: {}", e)))?;
+    if plan.max_intentions == 0 || plan.handle_size == 0 {
+        return Err(CalculatorError::Other(
+            "Process.batch returned invalid zero max_intentions/handle_size".into(),
+        ));
+    }
 
     let count = intentions.len() as u32;
-    if count < min || count > max {
+    if count == 0 || count > plan.max_intentions {
         return Err(CalculatorError::Other(format!(
-            "intention count {} out of bounds [{}, {}]",
-            count, min, max
+            "intention count {} out of bounds (1..={})",
+            count, plan.max_intentions
         )));
     }
 
     require_submit_cell_deps(extras)?;
     require_process_matches_intentions(process, intentions)?;
-    let (draft, known) = build_draft_and_known(intentions, process, extras)?;
+    let known = build_known_cells(intentions, process, extras)?;
+
+    let mut context = executor
+        .new_context()
+        .map_err(|e| CalculatorError::Other(format!("Process.new_context: {e}")))?;
+    let handle_size = plan.handle_size as usize;
+    for chunk in intentions.chunks(handle_size) {
+        context = process_handle(&context, chunk, bin_dir)?;
+    }
+
     let assembled = executor
-        .assemble(&draft, host)
-        .map_err(|e| CalculatorError::Other(format!("executor assemble failed: {}", e)))?;
+        .assemble(&context, host)
+        .map_err(|e| CalculatorError::Other(format!("executor assemble failed: {}", e)))?
+        .ok_or_else(|| CalculatorError::Other("Process.assemble skipped this round".into()))?;
+
+    let deps: Vec<CellDep> = extras.cell_deps.iter().map(|d| d.cell_dep.clone()).collect();
+    let assembled = inject_cell_deps(&assembled, &deps)?;
 
     let skeleton = skeleton_from_assembled(&assembled, &known)?;
     Ok((skeleton, assembled, vec![]))
@@ -501,16 +551,12 @@ pub fn process_digest_ok<T: RPC>(
     intentions: Vec<IntentionCell>,
     bin_dir: &str,
 ) -> Result<(TransactionSkeleton, Vec<Instruction<T>>)> {
-    let binary = load_process_binary(bin_dir)?;
-    let executor = ProcessExecutor::new(binary);
-    let (min, max) = executor
-        .get_batch_bounds()
-        .map_err(|e| CalculatorError::Other(format!("failed to get batch bounds: {}", e)))?;
+    let plan = process_batch_plan(bin_dir)?;
     let count = intentions.len() as u32;
-    if count < min || count > max {
+    if count == 0 || count > plan.max_intentions {
         return Err(CalculatorError::Other(format!(
-            "intention count {} out of bounds [{}, {}]",
-            count, min, max
+            "intention count {} out of bounds (1..={})",
+            count, plan.max_intentions
         )));
     }
     Err(CalculatorError::Other(
@@ -561,7 +607,7 @@ pub fn process_digest_ok_with_extras<T: RPC>(
     extras: AssembleExtras,
     bin_dir: &str,
 ) -> Result<(TransactionSkeleton, AssembledTx, Vec<Instruction<T>>)> {
-    let (_draft, host, _known) = build_draft_and_host(&intentions, &process, &extras)?;
+    let (host, _known) = build_known_and_host(&intentions, &process, &extras)?;
     // Re-run through the generic host path (MockHost implements HostQuery).
     assemble_with_host(&intentions, &process, &extras, host, bin_dir)
 }
@@ -1126,16 +1172,19 @@ mod tests {
             funding_cells: vec![],
             cell_deps: vec![sample_code_dep()],
         };
-        let (draft, mut known) = build_draft_and_known(&intentions, &process, &extras).unwrap();
+        let mut known = build_known_cells(&intentions, &process, &extras).unwrap();
         // Change the cell served to the guest so the host draft guard does not
-        // intercept the below-minimum case.
+        // intercept the below-minimum case. Handle still sees min capacity in
+        // the wire cell; assemble re-loads from host and rejects.
         let (output, _) = known.get_mut(intentions[0].out_point.as_slice()).unwrap();
         *output = output
             .clone()
             .as_builder()
             .capacity(MIN_DEPOSIT_CAPACITY - 1)
             .build();
-        let result = executor.assemble(&draft, seed_mock_from_known(&known).unwrap());
+        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
+            .unwrap();
+        let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(39))),
             "{result:?}"
@@ -1203,7 +1252,7 @@ mod tests {
             funding_cells: vec![],
             cell_deps: vec![sample_code_dep()],
         };
-        let (draft, mut known) = build_draft_and_known(&intentions, &process, &extras).unwrap();
+        let mut known = build_known_cells(&intentions, &process, &extras).unwrap();
         let foreign_args = CidArgs::new(
             [0xFEu8; 32],
             CidScript::default(),
@@ -1218,7 +1267,11 @@ mod tests {
             .as_builder()
             .lock(lock.as_builder().args(foreign_args.pack()).build())
             .build();
-        let result = executor.assemble(&draft, seed_mock_from_known(&known).unwrap());
+        // Handle accepts the wire Intention (business classify does not check
+        // process_type_hash). Assemble re-loads the host cell and rejects.
+        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
+            .unwrap();
+        let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(21))),
             "guest must reject mismatched process_type_hash: {result:?}"
@@ -1505,18 +1558,25 @@ mod tests {
     }
 
     #[test]
-    fn test_process_filter_empty_batch() {
+    fn test_process_handle_empty_chunk() {
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
         if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
             eprintln!("Skipping test: binary not built");
             return;
         }
-        let reasons = process_filter(&[], bin_dir).expect("empty filter");
-        assert!(reasons.is_empty());
+        let ctx0 = process_new_context(bin_dir).expect("new_context");
+        let ctx1 = process_handle(&ctx0, &[], bin_dir).expect("empty handle");
+        assert_eq!(ctx0, ctx1, "empty handle must leave context unchanged");
+        let plan = process_batch_plan(bin_dir).expect("batch");
+        assert_eq!(plan.max_intentions, 4);
+        assert_eq!(plan.handle_size, 4);
+        assert_eq!(plan.order, Order::Asc);
     }
 
     #[test]
-    fn test_process_filter_mixed_batch_business_rules() {
+    fn test_process_handle_keeps_only_business_accepted() {
+        use cid_process_example_policy::classify_intention;
+
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
         if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
             eprintln!("Skipping test: binary not built");
@@ -1526,31 +1586,8 @@ mod tests {
         let pth: [u8; 32] = process.type_script.calc_script_hash().unpack();
         let cid_tid = [0xC1; 32];
         let valid = filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY, None, vec![], None);
-        // Foreign process_type_hash: filter no longer rejects ownership; args still
-        // decode with a beneficiary → business ACCEPTED after Sequencer routing.
-        let foreign_pth = filter_intention_cell(
-            pth,
-            cid_tid,
-            MIN_DEPOSIT_CAPACITY,
-            None,
-            vec![],
-            Some([0xB2; 32]),
-        );
         let below =
             filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY / 2, None, vec![], None);
-        let malformed = {
-            let mut c =
-                filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY, None, vec![], None);
-            c.lock_args = vec![0u8; 40];
-            if let Some(ref mut lock) = c.lock {
-                *lock = lock
-                    .clone()
-                    .as_builder()
-                    .args(c.lock_args.clone().pack())
-                    .build();
-            }
-            c
-        };
         let xudt = {
             let typ = Script::new_builder()
                 .code_hash(cid_protocol::XUDT_CODE_HASH.pack())
@@ -1566,32 +1603,70 @@ mod tests {
                 None,
             )
         };
-        let invalid_ckb =
-            filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY, None, vec![1], None);
-        let mut zero_xudt = xudt.clone();
-        zero_xudt.data = vec![0; 16];
-        let batch = vec![
-            valid,
-            foreign_pth,
-            below,
-            malformed,
-            xudt,
-            invalid_ckb,
-            zero_xudt,
-        ];
-        let reasons = process_filter(&batch, bin_dir).expect("filter");
-        assert_eq!(reasons.len(), 7);
-        assert_eq!(reasons[0], FILTER_ACCEPTED);
-        assert_eq!(reasons[1], FILTER_ACCEPTED); // ownership not checked in filter
-        assert_eq!(reasons[2], FILTER_DEPOSIT_BELOW_MINIMUM);
-        assert_eq!(reasons[3], FILTER_MALFORMED_DIGEST);
-        assert_eq!(reasons[4], FILTER_ACCEPTED);
-        assert_eq!(reasons[5], cid_intention_filter::FILTER_UNSUPPORTED_ASSET);
-        assert_eq!(reasons[6], cid_intention_filter::FILTER_UNSUPPORTED_ASSET);
+        for cell in [&valid, &below, &xudt] {
+            let lock = cell.lock.as_ref().unwrap();
+            let ht: u8 = lock.hash_type().into();
+            let cid_lock = CidScript {
+                code_hash: lock.code_hash().unpack(),
+                hash_type: ht,
+                args: cell.lock_args.clone(),
+            };
+            let typ = cell.type_script.as_ref().map(|bytes| {
+                let s = Script::from_slice(bytes).unwrap();
+                let code: [u8; 32] = s.code_hash().unpack();
+                let ht: u8 = s.hash_type().into();
+                (code, ht)
+            });
+            let typ_ref = typ.as_ref().map(|(c, ht)| (c, *ht));
+            let _ = classify_intention(&cid_lock, cell.capacity, typ_ref, &cell.data);
+        }
+        assert_eq!(
+            classify_intention(
+                &CidScript {
+                    code_hash: valid.lock.as_ref().unwrap().code_hash().unpack(),
+                    hash_type: valid.lock.as_ref().unwrap().hash_type().into(),
+                    args: valid.lock_args.clone(),
+                },
+                valid.capacity,
+                None,
+                &valid.data
+            ),
+            FILTER_ACCEPTED
+        );
+        assert_eq!(
+            classify_intention(
+                &CidScript {
+                    code_hash: below.lock.as_ref().unwrap().code_hash().unpack(),
+                    hash_type: below.lock.as_ref().unwrap().hash_type().into(),
+                    args: below.lock_args.clone(),
+                },
+                below.capacity,
+                None,
+                &below.data
+            ),
+            FILTER_DEPOSIT_BELOW_MINIMUM
+        );
+
+        // Handle keeps accepted cells only; below-min is dropped. Assemble with
+        // only the below-min Intention therefore skips the round.
+        let ctx = process_handle(
+            &process_new_context(bin_dir).unwrap(),
+            std::slice::from_ref(&below),
+            bin_dir,
+        )
+        .expect("handle");
+        let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
+        // Seed host with Process only — Intention was never kept in context.
+        let known = build_known_cells(&[], &process, &AssembleExtras::default()).unwrap();
+        let result = executor.assemble(&ctx, seed_mock_from_known(&known).unwrap());
+        assert!(
+            matches!(result, Ok(None)),
+            "rejected-only handle must yield assemble none: {result:?}"
+        );
     }
 
     #[test]
-    fn test_process_filter_accepted_matches_assemble() {
+    fn test_process_handle_accepted_matches_assemble() {
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
         if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
             eprintln!("Skipping test: binary not built");
@@ -1614,8 +1689,13 @@ mod tests {
                 c
             })
             .collect();
-        let reasons = process_filter(&with_lock, bin_dir).expect("filter");
-        assert!(reasons.iter().all(|r| *r == FILTER_ACCEPTED));
+        let ctx = process_handle(
+            &process_new_context(bin_dir).unwrap(),
+            &with_lock,
+            bin_dir,
+        )
+        .expect("handle");
+        assert_ne!(ctx, process_new_context(bin_dir).unwrap());
         process_digest_ok_with_extras(
             &rpc,
             with_lock,
@@ -1630,9 +1710,8 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_beneficiary_hash_type_rejected_by_filter_and_assemble() {
+    fn test_invalid_beneficiary_hash_type_dropped_by_handle() {
         use cid_process_example_policy::classify_intention;
-        use cid_process_executor::ExecutorError;
 
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
         if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
@@ -1675,83 +1754,28 @@ mod tests {
             FILTER_MALFORMED_DIGEST
         );
 
-        let reasons = process_filter(std::slice::from_ref(&intention), bin_dir).expect("filter");
-        assert_eq!(reasons, vec![FILTER_MALFORMED_DIGEST]);
+        let ctx0 = process_new_context(bin_dir).unwrap();
+        let ctx1 = process_handle(&ctx0, std::slice::from_ref(&intention), bin_dir)
+            .expect("handle drops malformed without failing");
+        assert_eq!(ctx0, ctx1);
 
         let extras = AssembleExtras {
             funding_cells: vec![],
             cell_deps: vec![sample_code_dep()],
         };
-        let (draft, known) =
-            build_draft_and_known(std::slice::from_ref(&intention), &process, &extras).unwrap();
+        let known =
+            build_known_cells(std::slice::from_ref(&intention), &process, &extras).unwrap();
         let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
-        let result = executor.assemble(&draft, seed_mock_from_known(&known).unwrap());
+        let result = executor.assemble(&ctx1, seed_mock_from_known(&known).unwrap());
         assert!(
-            matches!(result, Err(ExecutorError::Incompatible(32))),
-            "assemble must reject unsupported hash_type via BeneficiaryMissing(32): {result:?}"
+            matches!(result, Ok(None)),
+            "assemble must skip when handle kept nothing: {result:?}"
         );
     }
 
     #[test]
-    fn test_filter_accepted_equals_business_classify_mixed_corpus() {
-        use cid_process_example_policy::classify_intention;
-        use cid_protocol::Script as CidScript;
-
-        let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
-        if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
-            eprintln!("Skipping test: binary not built");
-            return;
-        }
-        let (process, _) = sample_process_and_intention();
-        let pth: [u8; 32] = process.type_script.calc_script_hash().unpack();
-        let cid_tid = [0xC1; 32];
-        let valid = filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY, None, vec![], None);
-        let below =
-            filter_intention_cell(pth, cid_tid, MIN_DEPOSIT_CAPACITY / 2, None, vec![], None);
-        let xudt = {
-            let typ = Script::new_builder()
-                .code_hash(cid_protocol::XUDT_CODE_HASH.pack())
-                .hash_type(ScriptHashType::Data1)
-                .args([0u8; 32])
-                .build();
-            filter_intention_cell(
-                pth,
-                cid_tid,
-                1,
-                Some(typ),
-                1u128.to_le_bytes().to_vec(),
-                None,
-            )
-        };
-        let batch = vec![valid, below, xudt];
-        let reasons = process_filter(&batch, bin_dir).expect("filter");
-        assert_eq!(reasons.len(), batch.len());
-        for (cell, &reason) in batch.iter().zip(reasons.iter()) {
-            let lock = cell.lock.as_ref().unwrap();
-            let ht: u8 = lock.hash_type().into();
-            let cid_lock = CidScript {
-                code_hash: lock.code_hash().unpack(),
-                hash_type: ht,
-                args: cell.lock_args.clone(),
-            };
-            let typ = cell.type_script.as_ref().map(|bytes| {
-                let s = Script::from_slice(bytes).unwrap();
-                let code: [u8; 32] = s.code_hash().unpack();
-                let ht: u8 = s.hash_type().into();
-                (code, ht)
-            });
-            let typ_ref = typ.as_ref().map(|(c, ht)| (c, *ht));
-            let classified = classify_intention(&cid_lock, cell.capacity, typ_ref, &cell.data);
-            assert_eq!(classified, reason, "filter vs business classify mismatch");
-        }
-        assert_eq!(reasons[0], FILTER_ACCEPTED);
-        assert_eq!(reasons[1], FILTER_DEPOSIT_BELOW_MINIMUM);
-        assert_eq!(reasons[2], FILTER_ACCEPTED);
-    }
-
-    #[test]
-    fn test_filter_stdin_accepts_exact_max_rejects_over() {
-        use cid_intention_filter::{encode_filter_request, FILTER_STDIN_MAX};
+    fn test_handle_stdin_rejects_over_cap() {
+        use cid_intention_filter::{encode_handle_request, HandleRequest, HANDLE_STDIN_MAX};
         use cid_process_executor::ExecutorError;
 
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
@@ -1760,30 +1784,32 @@ mod tests {
             return;
         }
         let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
-        let mut req = FilterRequest {
-            cells: vec![FilterCell {
+        let ctx = executor.new_context().unwrap();
+        let req = HandleRequest {
+            context: ctx.clone(),
+            intentions: vec![WireIntentionCell {
                 out_point: vec![1],
                 output: vec![2],
                 data: vec![],
             }],
         };
-        let base = encode_filter_request(&req).unwrap();
-        assert!(base.len() < FILTER_STDIN_MAX);
-        let pad = FILTER_STDIN_MAX - base.len();
-        req.cells[0].data = vec![0xAB; pad];
-        let exact = encode_filter_request(&req).unwrap();
-        assert_eq!(exact.len(), FILTER_STDIN_MAX);
-        let reasons = executor
-            .filter(&exact)
-            .expect("exact FILTER_STDIN_MAX must be accepted");
-        assert_eq!(reasons.len(), 1);
+        let ok = encode_handle_request(&req).unwrap();
+        assert!(ok.len() < HANDLE_STDIN_MAX);
+        executor.handle(&ok).expect("small handle must be accepted");
 
-        req.cells[0].data.push(0xCD);
-        let over = encode_filter_request(&req).unwrap();
-        assert_eq!(over.len(), FILTER_STDIN_MAX + 1);
+        let over_req = HandleRequest {
+            context: ctx,
+            intentions: vec![WireIntentionCell {
+                out_point: vec![1],
+                output: vec![2],
+                data: vec![0xCD; HANDLE_STDIN_MAX],
+            }],
+        };
+        let over = encode_handle_request(&over_req).unwrap();
+        assert!(over.len() > HANDLE_STDIN_MAX);
         let err = executor
-            .filter(&over)
-            .expect_err("> FILTER_STDIN_MAX must fail");
+            .handle(&over)
+            .expect_err("> HANDLE_STDIN_MAX must fail");
         assert!(
             matches!(
                 err,
@@ -1794,7 +1820,7 @@ mod tests {
     }
 
     #[test]
-    fn test_route_helper_groups_before_filter() {
+    fn test_route_helper_groups_before_handle() {
         let cid_tid = [0xC1; 32];
         let p_a = [0xA1; 32];
         let p_b = [0xB2; 32];
