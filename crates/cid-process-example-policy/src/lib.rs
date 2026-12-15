@@ -142,12 +142,9 @@ impl ProcessLockArgs {
 /// verify CID Type-ID ownership or `process_type_hash` — callers must route
 /// first (Sequencer) or use on-chain `ours_prefix` scoping (Verify).
 ///
-/// When `process_lock_code_hash` is `Some`, rejects beneficiaries whose
-/// `code_hash` equals that value (parity with on-chain Verify, which skips
-/// every output locked by this Process binary). `Process.filter` SSRI has no
-/// Process state / `load_script()`, so it passes `None`; Sequencers that know
-/// the live Process lock `code_hash` should call this helper (or
-/// [`classify_intention_excluding_process_lock`]) before assemble.
+/// `Process.handle` selects candidates without access to the Process state.
+/// `Process.assemble` and on-chain verification also exclude beneficiaries
+/// locked by the Process binary via [`classify_intention_excluding_process_lock`].
 pub fn classify_intention(
     lock: &Script,
     capacity: u64,

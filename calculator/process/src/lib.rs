@@ -347,15 +347,8 @@ fn build_known_cells(
             "the example Process does not support extra funding inputs".into(),
         ));
     }
-    for intention in intentions {
-        let has_type = intention.type_script.is_some();
-        if !ckb_deposit_capacity_ok(intention.capacity, has_type) {
-            return Err(CalculatorError::Other(format!(
-                "CKB deposit Intention capacity {} is below Process MIN_DEPOSIT_CAPACITY {}",
-                intention.capacity, MIN_DEPOSIT_CAPACITY
-            )));
-        }
-    }
+    // Keep structurally valid candidates available to the host. Process.handle
+    // decides deposit eligibility independently for each Intention.
     let mut known = KnownCells::new();
 
     let process_out = process_output(process);
@@ -437,6 +430,19 @@ fn adjust_fee_after_cell_deps_merge(
     let tx = Transaction::from_slice(assembled.as_molecule_bytes())
         .map_err(|e| CalculatorError::Other(format!("Transaction molecule: {e:?}")))?;
     let raw = tx.raw();
+    // The example spends its state first. Discovery by type can race a
+    // transition, so only use the supplied capacity for this exact outpoint.
+    let spent = raw
+        .inputs()
+        .get(0)
+        .ok_or_else(|| CalculatorError::Other("assembled tx has no Process state input".into()))?
+        .previous_output();
+    if spent.as_slice() != process.out_point.as_slice() {
+        return Err(CalculatorError::Other(format!(
+            "Process state outpoint mismatch: assembled {spent:?}, supplied {:?}",
+            process.out_point
+        )));
+    }
     let mut outputs: Vec<CellOutput> = raw.outputs().into_iter().collect();
     if outputs.is_empty() {
         return Err(CalculatorError::Other(
@@ -1199,33 +1205,45 @@ mod tests {
     }
 
     #[test]
-    fn test_assemble_rejects_ckb_deposit_below_process_minimum() {
+    fn test_assemble_spends_only_eligible_deposits() {
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
-        let bin_path = format!("{}/{}", bin_dir, PROCESS_CONTRACT_NAME);
-        if !std::path::Path::new(&bin_path).exists() {
-            eprintln!("Skipping test: binary not built at {bin_path}");
+        if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
+            eprintln!("Skipping test: binary not built");
             return;
         }
         let rpc = FakeRpcClient::default();
         let (process, mut intentions) = sample_process_and_intention();
-        // Createable Intention capacity, but below Process MIN_DEPOSIT.
-        intentions[0].capacity = MIN_DEPOSIT_CAPACITY / 2;
+        intentions[0].capacity = MIN_DEPOSIT_CAPACITY;
+        let mut low = intentions[0].clone();
+        low.out_point = fake_outpoint();
+        low.capacity = MIN_DEPOSIT_CAPACITY / 2;
+        let extras = AssembleExtras {
+            funding_cells: vec![],
+            cell_deps: vec![sample_code_dep()],
+        };
         let err = process_digest_ok_with_extras(
             &rpc,
-            intentions,
-            process,
-            AssembleExtras {
-                funding_cells: vec![],
-                cell_deps: vec![sample_code_dep()],
-            },
+            vec![low.clone()],
+            process.clone(),
+            extras.clone(),
             bin_dir,
         )
         .err()
-        .expect("deposit below Process MIN_DEPOSIT must fail");
-        let msg = format!("{err}");
+        .expect("all ineligible should skip");
         assert!(
-            msg.contains("MIN_DEPOSIT_CAPACITY") || msg.contains("DepositBelowMinimum"),
-            "unexpected error: {msg}"
+            err.to_string().contains("Process.assemble skipped"),
+            "{err}"
+        );
+
+        let valid = intentions[0].out_point.clone();
+        intentions.insert(0, low);
+        let (skeleton, _, _) =
+            process_digest_ok_with_extras(&rpc, intentions, process, extras, bin_dir)
+                .expect("mixed batch");
+        assert_eq!(skeleton.inputs.len(), 2);
+        assert_eq!(
+            skeleton.inputs[1].input.previous_output().as_slice(),
+            valid.as_slice()
         );
     }
 
@@ -1490,24 +1508,51 @@ mod tests {
             process,
             AssembleExtras {
                 funding_cells: vec![],
-                cell_deps: vec![sample_code_dep()],
+                cell_deps: vec![sample_code_dep(), sample_code_dep()],
             },
             bin_dir,
         )
         .expect("digest with merged deps");
-        assert!(
-            !assembled.cell_deps.is_empty(),
-            "host must merge submit cell_deps"
-        );
+        assert_eq!(assembled.cell_deps.len(), 2);
         let process_cap_out = skeleton.outputs[0].capacity_shannons();
         let fee = process_cap_in
             .checked_sub(process_cap_out)
             .expect("fee deducted from Process recreate");
         let molecule_len = assembled.as_molecule_bytes().len() as u64;
         let min = fee_from_tx_molecule_len(molecule_len);
+        assert_eq!(fee, min);
+    }
+
+    #[test]
+    fn fee_adjustment_requires_matching_state_even_when_already_paid() {
+        use ckb_cinnabar_calculator::re_exports::ckb_types::packed::CellInput;
+
+        let (process, _) = sample_process_and_intention();
+        let input = CellInput::new_builder()
+            .previous_output(process.out_point.clone())
+            .build();
+        let tx = Transaction::new_builder()
+            .raw(
+                RawTransaction::new_builder()
+                    .inputs(vec![input].pack())
+                    .outputs(vec![process_output(&process)].pack())
+                    .outputs_data(vec![PackedBytes::default()].pack())
+                    .build(),
+            )
+            .build();
+        let guest = AssembledTx::from_bytes(tx.as_slice()).unwrap();
+        let assembled = adjust_fee_after_cell_deps_merge(&guest, &process).unwrap();
+        assert_ne!(assembled.as_molecule_bytes(), guest.as_molecule_bytes());
+        let repeated = adjust_fee_after_cell_deps_merge(&assembled, &process).unwrap();
+        assert_eq!(repeated.as_molecule_bytes(), assembled.as_molecule_bytes());
+
+        let mut stale = process;
+        stale.out_point = fake_outpoint();
+        stale.capacity += 1000;
+        let err = adjust_fee_after_cell_deps_merge(&assembled, &stale).unwrap_err();
         assert!(
-            fee >= min,
-            "post-merge fee {fee} must cover final-size fee {min} (molecule_len={molecule_len})"
+            err.to_string().contains("Process state outpoint mismatch"),
+            "{err}"
         );
     }
 

@@ -32,7 +32,8 @@ pub fn build_draft_tx(cells: &[DraftCell]) -> Vec<u8> {
 ///
 /// Wire format is a packed molecule `Transaction` with inputs, outputs,
 /// outputs_data, cell_deps, header_deps, and witnesses filled as needed.
-/// The backend submits this blob unchanged.
+/// The example host merges submission cell deps and adjusts the Process
+/// recreate capacity for the final transaction size before submission.
 #[derive(Clone, Debug)]
 pub struct AssembledTx {
     packed: Vec<u8>,

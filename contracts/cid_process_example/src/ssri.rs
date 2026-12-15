@@ -101,7 +101,7 @@ pub fn handle_handler(
 struct IntentionView {
     out_point: OutPoint,
     capacity: u64,
-    lock_args: Vec<u8>,
+    lock: Script,
     data: Vec<u8>,
     type_script: Option<Script>,
 }
@@ -152,7 +152,7 @@ pub fn assemble_handler(
         .map_err(|_| ProcessError::ProcessLockArgsInvalid)?;
     let process_lock_code: [u8; 32] = process_cell.output.lock().code_hash().unpack();
 
-    let mut intentions = Vec::with_capacity(intention_ops.len());
+    let mut intentions: Vec<IntentionView> = Vec::with_capacity(intention_ops.len());
     for op in &intention_ops {
         let item = host::get_cell_by_out_point(op)?;
         let lock = item.output.lock();
@@ -165,6 +165,14 @@ pub fn assemble_handler(
         let hash_type: u8 = lock.hash_type().into();
         if !expected_cid.matches_intention_lock(&code_hash, hash_type) {
             return Err(ProcessError::CidLockMismatch);
+        }
+        // CID permits one input per full lock group. Keep the first live
+        // selection across all handle chunks and leave duplicates unspent.
+        if intentions
+            .iter()
+            .any(|i| i.lock.as_slice() == lock.as_slice())
+        {
+            continue;
         }
         let capacity: u64 = item.output.capacity().unpack();
         let type_script = item.output.type_().to_opt();
@@ -183,7 +191,7 @@ pub fn assemble_handler(
         intentions.push(IntentionView {
             out_point: op.clone(),
             capacity,
-            lock_args: lock.args().raw_data().to_vec(),
+            lock,
             data: item.data.clone(),
             type_script,
         });
@@ -320,7 +328,7 @@ fn push_beneficiaries(
     intentions: &[IntentionView],
 ) {
     for intention in intentions {
-        let lock = beneficiary_lock(intention.lock_args.clone());
+        let lock = beneficiary_lock(intention.lock.args().raw_data().to_vec());
         let mut output = CellOutput::new_builder()
             .capacity(intention.capacity)
             .lock(lock);

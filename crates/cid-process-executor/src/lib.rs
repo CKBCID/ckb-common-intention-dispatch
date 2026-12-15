@@ -95,29 +95,29 @@ impl ProcessExecutor {
         Ok(Some(AssembledTx::from_bytes(&response)?))
     }
 
-    /// Convenience: seed `host` from `cells`, run new_context → handle → assemble.
+    /// Seed the offline host with both slices. Only `feed` goes to handle,
+    /// in caller-provided order, regardless of whether lock arguments decode.
+    /// Put Process state and other lookup-only cells in `host_cells`.
     ///
     /// Follows `Process.batch`: Intentions are fed in chunks of `handle_size`,
     /// and counts above `max_intentions` are rejected (no silent truncate).
     /// Returns [`ExecutorError::InvalidResponse`] when assemble skips (`None`).
-    pub fn assemble_from_cells(&self, cells: &[DraftCell]) -> Result<AssembledTx, ExecutorError> {
+    pub fn assemble_from_cells(
+        &self,
+        host_cells: &[DraftCell],
+        feed: &[DraftCell],
+    ) -> Result<AssembledTx, ExecutorError> {
         let host = MockHost::new();
         host.insert_block_hash(0, [0xAB; 32]);
-        for cell in cells {
+        for cell in host_cells.iter().chain(feed) {
             host.insert_cell(
                 cell.out_point.clone(),
                 cell.output.clone(),
                 cell.data.clone(),
             );
         }
-        let intentions: Vec<cid_intention_filter::IntentionCell> = cells
+        let intentions: Vec<cid_intention_filter::IntentionCell> = feed
             .iter()
-            .filter(|c| {
-                // Intentions are CID-locked (no TYPE_ID type, or any non-process).
-                // Process state has a type script; Intentions may too (xUDT).
-                // Prefer: cells whose lock args decode as CidArgs are Intentions.
-                cid_protocol::CidArgs::decode(&c.output.lock().args().raw_data()).is_ok()
-            })
             .map(|c| cid_intention_filter::IntentionCell {
                 out_point: c.out_point.as_slice().to_vec(),
                 output: c.output.as_slice().to_vec(),
@@ -507,7 +507,7 @@ mod tests {
             let payload = cid_protocol::Payload::from_script(&cid_protocol::Script {
                 code_hash: [0xBE; 32],
                 hash_type: 1,
-                args: vec![0x01],
+                args: vec![i as u8],
             })
             .unwrap();
             let lock_args =
@@ -550,7 +550,7 @@ mod tests {
         let executor = ProcessExecutor::new(binary);
 
         // Empty intentions → assemble returns none → convenience errors
-        let result = executor.assemble_from_cells(&[]);
+        let result = executor.assemble_from_cells(&[], &[]);
         assert!(
             matches!(result, Err(ExecutorError::InvalidResponse(_))),
             "should skip empty round: {:?}",
@@ -559,7 +559,7 @@ mod tests {
 
         // Count=5 (> max_intentions): reject before handle (no silent truncate).
         let cells = make_assemble_cells(5);
-        let result = executor.assemble_from_cells(&cells);
+        let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);
         assert!(
             matches!(result, Err(ExecutorError::InvalidResponse(ref msg)) if msg.contains("max_intentions")),
             "should reject count=5: {:?}",
@@ -568,8 +568,26 @@ mod tests {
 
         // Count=1 (valid)
         let cells = make_assemble_cells(1);
-        let result = executor.assemble_from_cells(&cells);
+        let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);
         assert!(result.is_ok(), "should accept count=1: {:?}", result);
+    }
+
+    #[test]
+    fn assemble_keeps_first_input_per_cid_lock_group() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let executor = ProcessExecutor::new(binary);
+        let mut cells = make_assemble_cells(3);
+        cells[3].output = cells[1].output.clone();
+        let assembled = executor
+            .assemble_from_cells(&cells[..1], &cells[1..])
+            .unwrap();
+        assert_eq!(assembled.inputs.len(), 3);
+        assert_eq!(assembled.inputs[1].previous_output(), cells[1].out_point);
+        assert_eq!(assembled.inputs[2].previous_output(), cells[2].out_point);
+        assert_eq!(assembled.outputs.len(), 3);
+        assert_eq!(assembled.witnesses.len(), 3);
     }
 
     #[test]
@@ -580,7 +598,7 @@ mod tests {
         let executor = ProcessExecutor::new(binary);
         let cells = make_assemble_cells(2);
         let assembled = executor
-            .assemble_from_cells(&cells)
+            .assemble_from_cells(&cells[..1], &cells[1..])
             .expect("assemble complete tx");
 
         // inputs: process + 2 intentions
@@ -607,7 +625,7 @@ mod tests {
         let cells = make_assemble_cells(1);
         let process_cap_in: u64 = cells[0].output.capacity().unpack();
         let assembled = executor
-            .assemble_from_cells(&cells)
+            .assemble_from_cells(&cells[..1], &cells[1..])
             .expect("assemble for fee check");
         let process_cap_out: u64 = assembled.outputs[0].capacity().unpack();
         let fee = process_cap_in
@@ -667,7 +685,7 @@ mod tests {
             ),
         ];
         let assembled = executor
-            .assemble_from_cells(&cells)
+            .assemble_from_cells(&cells[..1], &cells[1..])
             .expect("assemble Data2 beneficiary");
         let ht: u8 = assembled.outputs[1].lock().hash_type().into();
         assert_eq!(ht, SCRIPT_HASH_TYPE_DATA2);
@@ -785,7 +803,6 @@ mod tests {
     ) -> Result<Vec<u8>, ExecutorError> {
         let intentions: Vec<cid_intention_filter::IntentionCell> = cells
             .iter()
-            .filter(|c| cid_protocol::CidArgs::decode(&c.output.lock().args().raw_data()).is_ok())
             .map(|c| cid_intention_filter::IntentionCell {
                 out_point: c.out_point.as_slice().to_vec(),
                 output: c.output.as_slice().to_vec(),
@@ -818,7 +835,7 @@ mod tests {
         }
         // Arc so we can assert recorded finds after assemble moves the host.
         let host = std::sync::Arc::new(RecordingHost::wrap(mock));
-        let context = context_after_handle(&executor, &cells).expect("handle");
+        let context = context_after_handle(&executor, &cells[1..]).expect("handle");
         let assembled = executor
             .assemble(&context, host.clone())
             .expect("assemble with Arc custom HostQuery")
@@ -893,19 +910,22 @@ mod tests {
             return;
         };
         let executor = ProcessExecutor::new(binary);
-        let mut cells = make_assemble_cells(1);
+        let mut cells = make_assemble_cells(4);
         let funding = process_draft_cell(
             OutPoint::new_builder().tx_hash([0xFE; 32].pack()).build(),
-            Script::default(),
+            // CID-shaped args on an unrelated lock must not count against max.
+            Script::new_builder()
+                .args(cells[1].output.lock().args())
+                .build(),
             type_id_script(b"unrelated-funding"),
             50_000_000_000,
             vec![],
         );
         cells.insert(0, funding);
         let assembled = executor
-            .assemble_from_cells(&cells)
+            .assemble_from_cells(&cells[..2], &cells[2..])
             .expect("unrelated TYPE_ID cell must not block assemble");
-        assert_eq!(assembled.inputs.len(), 2, "process + one intention");
+        assert_eq!(assembled.inputs.len(), 5, "process + four intentions");
     }
 
     #[test]
@@ -915,7 +935,9 @@ mod tests {
         };
         let executor = ProcessExecutor::new(binary);
         let cells = make_assemble_cells(1);
-        let assembled = executor.assemble_from_cells(&cells).expect("assemble");
+        let assembled = executor
+            .assemble_from_cells(&cells[..1], &cells[1..])
+            .expect("assemble");
         for input in &assembled.inputs {
             let since: u64 = input.since().unpack();
             assert_eq!(since, 0, "new assemble builds inputs with since=0");
@@ -972,7 +994,7 @@ mod tests {
                 vec![],
             ),
         ];
-        let result = executor.assemble_from_cells(&cells);
+        let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(37))),
             "fee below occupied should be CapacityInsufficient(37): {:?}",

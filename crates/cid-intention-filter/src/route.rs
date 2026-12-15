@@ -82,8 +82,7 @@ pub fn intention_process_type_id_parts(
 /// Sequencer routing helper: require that `lock` is a CID Type-ID Intention
 /// targeting `expected_process_type_id`.
 ///
-/// Used to group scanned Intentions by Process before calling that Process's
-/// `Process.filter`. The Process filter does **not** use this helper.
+/// Groups scanned Intentions by Process before `Process.handle` selects candidates.
 pub fn intention_belongs_to_process(
     lock: &Script,
     cid_code_type_id_hash: &[u8; 32],
