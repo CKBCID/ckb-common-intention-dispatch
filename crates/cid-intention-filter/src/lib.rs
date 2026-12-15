@@ -34,7 +34,13 @@ pub use route::{
 
 /// Soft cap for `Process.filter` stdin (bytes). Exactly this size is accepted;
 /// anything larger is rejected by the guest reader.
-pub const FILTER_STDIN_MAX: usize = 64 * 1024;
+/// Cap for Process guest stdin (`Process.handle` / legacy filter).
+///
+/// Kept at 8 KiB so a full payload fits in the example guest's practical
+/// decode budget (empirically ~8.2 KiB before the RISC-V guest aborts).
+/// Sequencer hosts must chunk via `BatchPlan.handle_size` instead of sending
+/// oversized HandleRequest blobs.
+pub const FILTER_STDIN_MAX: usize = 8 * 1024;
 
 /// Why a capped read failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,24 +56,27 @@ pub enum CappedReadError {
 /// Returns [`CappedReadError::Overflow`] if more than `max` bytes are offered.
 /// Used by the Process guest stdin reader so a payload of exactly `max`
 /// succeeds and only `> max` fails — unit-tested with slice-backed readers.
+///
+/// Grows the buffer to the actual payload size instead of pre-allocating
+/// `max + 1`, so a large cap (e.g. 64 KiB) does not exhaust guest heap when
+/// the request is smaller or when decode also needs room.
 pub fn read_capped_from<F>(max: usize, mut read: F) -> Result<Vec<u8>, CappedReadError>
 where
     F: FnMut(&mut [u8]) -> Result<usize, CappedReadError>,
 {
-    let cap = max.checked_add(1).ok_or(CappedReadError::Overflow)?;
-    let mut buf = alloc::vec![0u8; cap];
-    let mut total = 0usize;
+    let mut buf = alloc::vec::Vec::new();
+    let mut chunk = [0u8; 1024];
     loop {
-        let n = read(&mut buf[total..])?;
+        let n = read(&mut chunk)?;
         if n == 0 {
             break;
         }
-        total = total.checked_add(n).ok_or(CappedReadError::Overflow)?;
-        if total > max {
+        let next = buf.len().checked_add(n).ok_or(CappedReadError::Overflow)?;
+        if next > max {
             return Err(CappedReadError::Overflow);
         }
+        buf.extend_from_slice(&chunk[..n]);
     }
-    buf.truncate(total);
     Ok(buf)
 }
 

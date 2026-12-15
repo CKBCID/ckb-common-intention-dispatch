@@ -500,6 +500,15 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
                 "Process.assemble returned empty stdout (no assembled transaction)".into(),
             )
         })?;
+    // Guest assemble emits business inputs/outputs; host merges submit cell_deps.
+    let dep_bytes: Vec<_> = extras
+        .cell_deps
+        .iter()
+        .map(|dep| dep.cell_dep.as_slice().to_vec())
+        .collect();
+    let assembled = assembled
+        .with_merged_cell_dep_bytes(&dep_bytes)
+        .map_err(|e| CalculatorError::Other(format!("merge cell_deps: {e}")))?;
 
     let skeleton = skeleton_from_assembled(&assembled, &known)?;
     Ok((skeleton, assembled, vec![]))

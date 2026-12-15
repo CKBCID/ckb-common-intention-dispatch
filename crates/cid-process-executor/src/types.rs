@@ -146,6 +146,31 @@ impl AssembledTx {
                 deps.push(dep.clone());
             }
         }
+        self.with_cell_deps(deps)
+    }
+
+    /// Merge packed `CellDep` molecule bytes (first-wins by out_point).
+    ///
+    /// Bridges hosts that use a different `ckb_types` package than this crate.
+    pub fn with_merged_cell_dep_bytes(
+        &self,
+        extra: &[impl AsRef<[u8]>],
+    ) -> Result<Self, ExecutorError> {
+        let mut deps = self.cell_deps.clone();
+        for raw in extra {
+            let dep = CellDep::from_slice(raw.as_ref())
+                .map_err(|e| ExecutorError::InvalidResponse(format!("cell_dep molecule: {e:?}")))?;
+            if !deps
+                .iter()
+                .any(|d| d.out_point().as_slice() == dep.out_point().as_slice())
+            {
+                deps.push(dep);
+            }
+        }
+        Ok(self.with_cell_deps(deps))
+    }
+
+    fn with_cell_deps(&self, deps: Vec<CellDep>) -> Self {
         let tx = Transaction::new_builder()
             .raw(
                 RawTransaction::new_builder()
