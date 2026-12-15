@@ -152,11 +152,10 @@ fn mock_process_type_id() -> Script {
 }
 
 fn mock_intention(i: u32, process_type_hash: [u8; 32]) -> IntentionCell {
-    let _ = i;
     let payload = Payload::from_script(&CidScript {
         code_hash: [0xBE; 32],
         hash_type: 1,
-        args: vec![0x01],
+        args: i.to_le_bytes().to_vec(),
     })
     .unwrap();
     let lock_args = encode_cid_args(process_type_hash, CidScript::default(), payload);

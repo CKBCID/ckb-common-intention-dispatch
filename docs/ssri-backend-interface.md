@@ -21,7 +21,7 @@ hash) and forbidding that Type ID on non-Process-lock outputs.
 `cid_code_hash[32] || cid_hash_type[1] || instance_salt[0..]`. On-chain Verify
 (and assemble, which reads the live Process state cell) count an Intention as
 ours only when its lock `code_hash`/`hash_type` match those fields **and**
-`process_type_hash` equals this Process TYPE_ID. `Process.filter` stays
+`process_type_hash` equals this Process TYPE_ID. `Process.handle` stays
 business-only (no Process state). Args must be distinct per live instance.
 
 **Creation:** CKB builds lock groups from inputs, so an output-only Process lock
@@ -43,14 +43,20 @@ outputs:
   - optional change
 
 cell_deps / header_deps / witnesses:
-  - filled by Process.assemble as needed
+  - filled by Process.assemble as needed (example may leave `cell_deps` empty)
 ```
 
-The backend **must not** rewrite or fill anything in the molecule transaction
-returned by `Process.assemble` — including witnesses. Capacity balance and fee
-are Process responsibilities; submit the returned bytes unchanged.
+**Example submit path (host merge):** the sample Process guest may return a
+complete molecule `Transaction` with **empty** `cell_deps`. The calculator /
+sequencer then merges required code deps (CID, Process, xUDT — first-wins by
+out_point) and **re-sizes the Process recreate fee** to
+`FeeRate(FEE_RATE).fee(serialized_size_in_block)` on the **final** molecule
+(including those deps). Witness encodings and non-fee fields stay as returned
+by assemble; do not invent inputs/outputs. Other Processes may emit their own
+deps — ownership of `cell_deps` remains an open implementation choice; this
+repo’s example keeps host-merge + post-merge fee adjust.
 
-## Sequencer flow (scan → route → filter → assemble)
+## Sequencer flow (new_context → batch → handle → assemble)
 
 1. **Scan** live Intention cells (indexer / node).
 2. **Route** with the Process-independent helper
@@ -60,35 +66,50 @@ are Process responsibilities; submit the returned bytes unchanged.
    script hash; extract `process_type_hash`. Group Intentions by that Process
    Type ID. Non-Intentions / malformed cells get a typed
    [`IntentionRouteError`]. **Ownership is solely the Sequencer's job.**
-3. **Filter** per Process: call SSRI `Process.filter` with the already-routed
-   cell batch. The filter judges **Process business compliance only**
+3. **`Process.new_context`** — empty stdin; stdout is opaque initial context bytes.
+4. **`Process.batch`** — empty stdin; stdout is molecule [`BatchPlan`]
+   (`max_intentions`, `order` Asc/Desc, `handle_size`).
+5. **Scan** up to `max_intentions` Intentions in `order` from the sequencer cursor.
+6. **`Process.handle`** — feed context + Intention chunks of size `handle_size`.
+   Each call returns updated opaque context bytes. Business compliance only
    (malformed cell/digest, unsupported asset/action, deposit below Process
    minimum, …) — it does **not** re-check CID Type-ID ownership.
-4. **Assemble** with the accepted Intentions + live Process state via
-   `Process.assemble` (plain molecule `Transaction` draft).
+7. **`Process.assemble`** — stdin is final context bytes; empty stdout = skip
+   this round; otherwise a complete molecule `Transaction`.
 
-Host wrapper: `cid_process_example_calculator::process_filter`.
+Host wrappers: `cid_process_example_calculator::{process_new_context,
+process_batch_plan, process_handle}`.
 
 ## SSRI methods
 
+### `Process.new_context`
+
+- **stdin:** empty
+- **stdout:** opaque context bytes (Process-owned serde)
+
 ### `Process.batch`
 
-- **stdin:** empty  
-- **stdout:** 8 bytes LE = `batch_min` ‖ `batch_max` (example: `1` / `4`)
+- **stdin:** empty
+- **stdout:** molecule table `BatchPlan { max_intentions: u32, order: Order, handle_size: u32 }`
+  via `serde_molecule::to_vec(..., false)`
+- **Order:** molecule union — `Asc = 0`, `Desc = 1` (ckb-indexer order)
+- Example Process: `max_intentions = 4`, `order = Asc`, `handle_size = 4`
 
-### `Process.filter`
+### `Process.handle`
 
-- **stdin:** [`FilterRequest`](../crates/cid-intention-filter/src/filter.rs) via
-  `encode_filter_request`:
-  - `count:u32 LE` then per cell: length-prefixed packed `OutPoint`, packed
-    `CellOutput`, and `data` (same molecule cell encoding as elsewhere)
-  - empty stdin or `count = 0` → empty verdict list
-  - soft cap: `FILTER_MAX_CELLS` (64)
-  - **Callers must route first** — no `process_type_hash` /
-    `cid_code_type_id_hash` in the request
-- **stdout:** `count:u32 LE || reason:i8 * count` (same order as input)
-- **Semantics:** per-cell; one bad cell does **not** abort the batch.
-  Process-owned business rules only (deposit min, supported assets, digest).
+- **stdin:** molecule [`HandleRequest`](../crates/cid-intention-filter/src/filter.rs)
+  via `encode_handle_request`:
+  - `context: Bytes` — current opaque context
+  - `intentions: dynvec of IntentionCell { out_point, output, data }` — packed
+    molecule `OutPoint` / `CellOutput` plus cell data
+  - soft guest stdin cap: `HANDLE_STDIN_MAX` (64 KiB) — not a protocol hard limit
+  - **Callers must route first**
+- **stdout:** updated opaque context bytes
+- **Semantics:** Process picks which Intentions to keep in context; sequencer
+  does not interpret context. Example Process drops non-accepted cells and
+  aborts if context would exceed `max_intentions`.
+
+Business reason codes (shared with on-chain Verify / assemble classification):
 
 | Reason | Code | Meaning |
 |--------|------|---------|
@@ -96,54 +117,45 @@ Host wrapper: `cid_process_example_calculator::process_filter`.
 | `FILTER_MALFORMED_CELL` | 1 | Packed `CellOutput` / framing invalid |
 | `FILTER_RESERVED_2` | 2 | Reserved (was ownership / not-Intention) |
 | `FILTER_RESERVED_3` | 3 | Reserved (was process mismatch) |
-| `FILTER_UNSUPPORTED_ASSET` | 4 | Unsupported type or asset data (empty CKB data with capacity above occupied, or a nonzero xUDT amount required) |
+| `FILTER_UNSUPPORTED_ASSET` | 4 | Unsupported type or asset data |
 | `FILTER_DEPOSIT_BELOW_MINIMUM` | 5 | CKB deposit below Process minimum |
 | `FILTER_MALFORMED_DIGEST` | 6 | Payload / digest undecodable for this Process |
 | `FILTER_UNSUPPORTED_ACTION` | 7 | Action not supported (reserved) |
 
 Example Process **business** classification is shared with assemble / on-chain
-verify via `crates/cid-process-example-policy` (`classify_intention`). On-chain
-Verify keeps `ours_prefix` scoping separately (bd11d44 semantics); it does not
-re-check CID Type-ID ownership.
+verify via `crates/cid-process-example-policy` (`classify_intention`).
 
-`Process.filter` has no Process state cell and cannot learn its own lock
+`Process.handle` has no Process state cell and cannot learn its own lock
 `code_hash`, so it does **not** reject beneficiaries that reuse the Process
 binary as lock. Assemble and Verify do (via
-`classify_intention_excluding_process_lock`). Sequencers that know the live
-Process lock `code_hash` should pre-check with that helper before assemble.
-
-On-chain Transfer also requires `tx_fee = Σ(input caps) − Σ(output caps)` to
-cover the aggregate positive Process state-cell debit for every lock sharing
-this Process `code_hash`/`hash_type` (in addition to the per-cell fee-budget
-cap), so diverted state capacity cannot masquerade as fee.
+`classify_intention_excluding_process_lock`).
 
 ### `Process.assemble`
 
-- **stdin:** packed molecule `Transaction` **draft**. Each Process defines its
-  own draft preconditions. For `cid_process_example`, the draft must include:
-  - `raw.inputs`: Intention and Process state out points only
-  - `raw.cell_deps`: at least CID lock code, Process code, and any official
-    xUDT code deps needed to execute the returned tx
-  - `header_deps` / `witnesses` as the Process documents (may be empty)
-- **stdout:** packed molecule `Transaction` that is **complete and
-  directly submittable**: `inputs`, `outputs`, `outputs_data`, `cell_deps`,
-  `header_deps`, `witnesses`. Submit these bytes without rewriting structure
-  (including witness encodings).
+- **stdin:** opaque context bytes
+- **stdout:** empty = none (skip round); otherwise packed molecule `Transaction`
+  with `inputs`, `outputs`, `outputs_data`, `cell_deps`, `header_deps`,
+  `witnesses`. The example guest may leave `cell_deps` empty; the host merges
+  submit deps and adjusts fee (see above) before broadcast.
 
-Guest resolution of draft inputs uses host-query syscalls (below). The example
-Process recreates the Process cell (capacity minus fee =
-`FeeRate(FEE_RATE).fee(serialized_size_in_block)`, with
-`serialized_size_in_block = molecule_len + 4`), emits one beneficiary per
-Intention, keeps every draft input **including `since`**, copies draft
-deps/header_deps, and attaches one empty witness per input (complete witness
-vector — backend must not fill any). If fee would drop the state cell below
-occupied capacity, assemble returns `CapacityInsufficient` (37).
+Guest resolution uses host-query syscalls (below). The example Process finds
+its state cell via `get_cells` (TYPE_ID prefix search: compare each page cell’s
+type script hash to Intention `process_type_hash`, then load the matched live
+cell), recreates the Process cell (capacity minus a guest-side fee estimate),
+emits one beneficiary per kept Intention, and attaches one empty witness per
+input. After host dep merge, fee must match the **final** molecule length
+(`serialized_size_in_block = molecule_len + 4`). If fee would drop the state
+cell below occupied capacity, assemble / fee adjust fails with
+`CapacityInsufficient` (37).
 
-The example pays the fee from the Process state and rejects extra funding inputs
-with `UnsupportedFundingLock` (38) when invoked directly. CKB Intention
-capacity below Process `MIN_DEPOSIT_CAPACITY` returns `DepositBelowMinimum`
-(39). The calculator rejects a non-empty `funding_cells` list before building
-the draft, and rejects CKB deposits below that minimum.
+The example pays the fee from the Process state. The calculator rejects a
+non-empty `funding_cells` list before calling the guest. `Process.handle` skips
+individual CKB Intentions below `MIN_DEPOSIT_CAPACITY`. If none are eligible,
+`Process.assemble` returns `None` and the calculator reports a skipped round.
+Otherwise, assembly reloads the selected live cells and returns
+`DepositBelowMinimum` (39) if a selected CKB deposit falls below the minimum.
+On-chain Process lock Verify also enforces the minimum for its own DigestOk
+CKB inputs.
 
 ## Host-query syscalls (ckb-ssri-std)
 
@@ -161,6 +173,9 @@ same catalog through the `HostQuery` trait (`MockHost` implements all seven) in
 | `get_header_by_number` | 2337 | header by number (tip / deps) |
 | `get_block_hash` | 2347 | block hash by number (tip probe) |
 | `get_cells` | 2367 | indexer search with the requested order and cursor |
+
+Host-query split for this interface: `new_context` / `batch` / `handle` use an
+empty MockHost (no chain queries); `assemble` receives a real host.
 
 ### Calling convention (`syscall_load`)
 
@@ -185,23 +200,9 @@ header_by_number(n) / block_hash(n)       -> tip / header info
 
 `order` is Asc (`0`) or Desc (`1`). `last_cursor` is an **opaque** indexer
 cursor of **arbitrary length** (empty = first page) — pass
-`Pagination.last_cursor` from the previous page through unchanged. Do not
-assume a fixed 0/8-byte layout; live ckb-indexer cursors are host-defined.
-
-`SearchKey` / `Pagination` encodings are the ckb-indexer molecule tables
-documented in `ckb-ssri-std` (`indexer.rs`).
-
-For Exact and Prefix queries, `MockHost::get_cells` orders cells by the
-matching script's full raw bytes followed by the big-endian block number,
-transaction index, and output index, as the built-in CKB indexer does. It
-reverses that order for Desc. Missing block and transaction metadata defaults
-to zero. MockHost returns its own page-offset cursor. RPC-backed hosts use
-the indexer's cursor.
+`Pagination.last_cursor` from the previous page through unchanged.
 
 ## Executor API (Rust)
-
-The calculator's submit helper builds a draft with the supplied live code
-dependencies and returns the packed transaction from the guest.
 
 ```rust
 use cid_process_example_calculator::{
@@ -221,22 +222,12 @@ let (_, assembled, _) = process_digest_ok_with_extras(
 let transaction = assembled.as_molecule_bytes();
 ```
 
-For direct executor calls, pass a packed draft that already includes those
-dependencies. `build_draft_tx` only populates inputs for offline testing.
+`ProcessExecutor` exposes `new_context`, `get_batch_plan`, `handle`, and
+`assemble(context, host) -> Option<AssembledTx>` (empty stdout = `None`).
 
-`ProcessExecutor::assemble` is generic over `H: HostQuery + Send + 'static`
-(also accepts `Box<dyn HostQuery + Send>` / `Arc<T: HostQuery>` via blanket
-impls — `Send` is required because ckb-vm `Syscalls` is `Send`). Calculator
-`process_digest_ok_with_extras` seeds a `MockHost`; use
-`process_digest_ok_with_host` to pass a live host.
-
-Calculator helpers require a **live** [`ProcessStateCell`] (no fabricated
-defaults). **Documented submit entry:** `process_digest_ok_with_extras` /
-`process_digest_ok_with_host` with non-empty `AssembleExtras.cell_deps` (CID +
-Process + any xUDT) and empty `funding_cells`. Returns packed
-[`AssembledTx`] for byte-identical submit. `process_digest_ok_with_process`
-still requires non-empty `cell_deps`. Resolve state via
-`resolve_process_state_by_type` when you have the TYPE_ID type script.
+Calculator helpers require a **live** [`ProcessStateCell`]. **Documented submit
+entry:** `process_digest_ok_with_extras` / `process_digest_ok_with_host` with
+non-empty `AssembleExtras.cell_deps` and empty `funding_cells`.
 
 ## Intention CLI
 

@@ -36,13 +36,13 @@ cd tests && cargo test process_example -- --nocapture
 
 ## SSRI
 
-- **Process.batch** — `(min, max)` = `(1, 4)` as 8 LE bytes  
-- **Process.assemble** — stdin = molecule `Transaction` draft (Intention +
-  Process inputs and required code `cell_deps`); stdout = complete molecule
-  `Transaction` (inputs, outputs, outputs_data, cell_deps, header_deps,
-  witnesses). Cells are loaded via ckb-ssri-std host queries
-  (`find_cell_by_out_point`, …). Extra funding inputs return
-  `UnsupportedFundingLock` (38). The Process state pays the fee.
+- **Process.new_context** — empty stdin; opaque initial context bytes  
+- **Process.batch** — molecule `BatchPlan { max_intentions: 4, order: Asc, handle_size: 4 }`  
+- **Process.handle** — molecule `HandleRequest { context, intentions }`; returns
+  updated opaque context (keeps business-accepted Intentions)  
+- **Process.assemble** — stdin = context bytes; empty stdout = skip round;
+  otherwise complete molecule `Transaction`. Process state is found via host
+  `get_cells` (TYPE_ID). The Process state pays the fee.
 
 ## On-chain verification (Process **lock**)
 
@@ -91,18 +91,20 @@ Process TYPE_ID whose lock `code_hash`/`hash_type` differ → `CidLockMismatch`
 | 40 | `CidLockMismatch` (Intention lock ≠ CID identity in Process lock args) |
 | 41 | `ProcessLockArgsInvalid` (malformed Process state lock args) |
 
-## Intention filter (`Process.filter`)
+## Intention handle (`Process.handle`)
 
-SSRI method for the Sequencer to pre-select Intentions before assemble:
+Sequencer tick: `new_context` → `batch` → scan → `handle` (chunks) → `assemble`:
 
 1. Sequencer **routes** with `cid_intention_filter::intention_process_type_id`
    / `intention_belongs_to_process` (ownership is Sequencer-only).
-2. Calls `Process.filter` (host: `process_filter`) on the routed batch.
-3. Filter judges **business compliance only** (deposit / asset / digest) from
-   `cid-process-example-policy` — it does **not** re-check ownership.
-4. Assemble only the accepted cells.
+2. Calls `Process.handle` (host: `process_handle`) with context + Intention
+   chunks sized by `BatchPlan.handle_size`.
+3. Handle judges **business compliance only** (deposit / asset / digest) from
+   `cid-process-example-policy` — it does **not** re-check ownership — and
+   keeps accepted cells in opaque context.
+4. `Process.assemble` builds a tx from context (or returns none to skip).
 
-Reason codes and wire format: [ssri-backend-interface.md](ssri-backend-interface.md).
+Wire format: [ssri-backend-interface.md](ssri-backend-interface.md).
 
 ## CKB deposit minimum (Intention consume)
 
@@ -118,9 +120,13 @@ beneficiary, and rejects capacities below its Process-local minimum:
 |----------|-------|--------|
 | `MIN_DEPOSIT_CAPACITY` | 600 CKB | `crates/cid-process-example-policy` (shared by on-chain contract + calculator/CLI) |
 
-Enforced in Process lock Verify (own DigestOk only), `Process.assemble`, and the
-calculator draft path. xUDT Intentions are not subject to this CKB deposit
-minimum (token amount rules are separate).
+`Process.handle` skips below-minimum CKB deposits and keeps eligible Intentions
+in the same batch. If none are eligible, `Process.assemble` returns `None` and
+the calculator reports a skipped round. During assembly, the Process rechecks
+selected live cells and returns `DepositBelowMinimum` (39) for a below-minimum
+CKB deposit. On-chain Process lock Verify enforces the same minimum for its own
+DigestOk CKB inputs. xUDT Intentions are exempt from this minimum (token amount
+rules are separate).
 
 ### Upgrading an existing Process deployment
 
@@ -153,18 +159,22 @@ sub-minimum Intentions on the new code fail DigestOk with error 39.
 
 ## Capacity / fee (example assemble)
 
-`Process.assemble` computes fee as `FeeRate(FEE_RATE).fee(serialized_size_in_block)`
+`Process.assemble` sizes fee as `FeeRate(FEE_RATE).fee(serialized_size_in_block)`
 — i.e. `floor((molecule_len + 4) × FEE_RATE / 1000)` with Process-owned
 `FEE_RATE = 1000` (testnet `min_fee_rate`, shared via
 `cid-process-example-policy`) — and deducts it from the recreated state cell.
 The `+ 4` matches CKB `serialized_size_in_block` (molecule `NUMBER_SIZE` in the
-block), so the fee is never below the node min fee. If the result would be
-below occupied capacity, assemble errors. On-chain Transfer verify (1) caps
-each Process state-cell debit by that fee formula and (2) requires
+block). If the result would be below occupied capacity, assemble errors.
+On-chain Transfer verify (1) caps each Process state-cell debit by that fee
+formula on the **submitted** tx and (2) requires
 `tx_fee = Σ(input caps) − Σ(output caps)` to cover the **sum of per-lock-group
 positive debits** across Process locks sharing this binary’s
 `code_hash`/`hash_type` (group = full lock script; a credit on Process B does
 **not** offset a debit on Process A — rejects diverted drains with
-`CapacityInsufficient` / 37). Draft must include CID, Process, and applicable
-xUDT cell_deps; the example copies them through. Submit returned molecule bytes
-unchanged.
+`CapacityInsufficient` / 37).
+
+**Submit path for this example:** the guest may leave `cell_deps` empty. The
+calculator merges CID / Process / xUDT code deps after assemble, then re-applies
+the fee formula to the **final** molecule (including those deps) by lowering
+Process recreate capacity as needed. Hosts that merge deps must keep fee matched
+to the broadcast transaction.

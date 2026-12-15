@@ -1,12 +1,12 @@
-//! Intention routing (Sequencer) and `Process.filter` wire format.
+//! Intention routing (Sequencer) and Process SSRI wire format for batch/handle.
 //!
 //! - **Routing / ownership:** [`intention_process_type_id`] /
 //!   [`intention_belongs_to_process`] — Sequencer-only.
-//! - **Filter wire:** request/response framing + reason codes for Process
-//!   business compliance (no ownership re-check).
+//! - **SSRI wire:** [`BatchPlan`], [`HandleRequest`], [`IntentionCell`], [`Order`]
+//!   via serde_molecule. Business reason codes remain for Process classification.
 //!
 //! **Not** linked into the CID lock binary — lives outside `cid-protocol` so
-//! CID stays byte-identical across filter work.
+//! CID stays byte-identical across filter/handle work.
 
 #![no_std]
 
@@ -18,19 +18,21 @@ mod route;
 use alloc::vec::Vec;
 
 pub use filter::{
-    decode_filter_request, decode_filter_response, encode_filter_request, encode_filter_response,
-    FilterCell, FilterRequest, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM,
-    FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST, FILTER_MAX_CELLS, FILTER_RESERVED_2,
-    FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
+    decode_batch_plan, decode_handle_request, decode_table, encode_batch_plan,
+    encode_handle_request, encode_table, BatchPlan, HandleRequest, IntentionCell, Order,
+    FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
+    FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
 };
 pub use route::{
     intention_belongs_to_process, intention_process_type_id, intention_process_type_id_parts,
     IntentionRouteError,
 };
 
-/// Soft cap for `Process.filter` stdin (bytes). Exactly this size is accepted;
-/// anything larger is rejected by the guest reader.
-pub const FILTER_STDIN_MAX: usize = 64 * 1024;
+/// Soft cap for `Process.handle` stdin (bytes). Exactly this size is accepted;
+/// anything larger is rejected by the guest reader. Not a protocol hard limit —
+/// size limits remain undecided in the codec draft; keep the prior 64 KiB
+/// approach without treating the number as protocol.
+pub const HANDLE_STDIN_MAX: usize = 64 * 1024;
 
 /// Why a capped read failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,24 +48,27 @@ pub enum CappedReadError {
 /// Returns [`CappedReadError::Overflow`] if more than `max` bytes are offered.
 /// Used by the Process guest stdin reader so a payload of exactly `max`
 /// succeeds and only `> max` fails — unit-tested with slice-backed readers.
+///
+/// Grows the buffer to the actual payload size instead of pre-allocating
+/// `max + 1`, so a large soft cap does not exhaust guest heap when the
+/// request is smaller or when decode also needs room.
 pub fn read_capped_from<F>(max: usize, mut read: F) -> Result<Vec<u8>, CappedReadError>
 where
     F: FnMut(&mut [u8]) -> Result<usize, CappedReadError>,
 {
-    let cap = max.checked_add(1).ok_or(CappedReadError::Overflow)?;
-    let mut buf = alloc::vec![0u8; cap];
-    let mut total = 0usize;
+    let mut buf = alloc::vec::Vec::new();
+    let mut chunk = [0u8; 1024];
     loop {
-        let n = read(&mut buf[total..])?;
+        let n = read(&mut chunk)?;
         if n == 0 {
             break;
         }
-        total = total.checked_add(n).ok_or(CappedReadError::Overflow)?;
-        if total > max {
+        let next = buf.len().checked_add(n).ok_or(CappedReadError::Overflow)?;
+        if next > max {
             return Err(CappedReadError::Overflow);
         }
+        buf.extend_from_slice(&chunk[..n]);
     }
-    buf.truncate(total);
     Ok(buf)
 }
 
