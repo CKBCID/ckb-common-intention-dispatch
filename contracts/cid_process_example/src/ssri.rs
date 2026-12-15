@@ -254,7 +254,9 @@ fn find_process_state() -> Result<ProcessState, ProcessError> {
         script_type: ScriptType::Type,
         script_search_mode: None,
         filter: None,
-        with_data: Some(true),
+        // Indexer may also match TYPE_ID-tagged code cells (full ELF payloads).
+        // Load data via get_cell_by_out_point after filtering Process lock args.
+        with_data: Some(false),
         group_by_transaction: None,
     };
     let page = host::get_cells_by_search_key(&key, IndexerOrder::Asc, 16, &[])?;

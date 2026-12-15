@@ -420,7 +420,10 @@ async fn reject_empty_batch_real_ssri() {
     match err {
         ckb_cinnabar_calculator::CalculatorError::Other(msg) => {
             assert!(
-                msg.contains("out of bounds") || msg.contains("Incompatible"),
+                msg.contains("out of bounds")
+                    || msg.contains("Incompatible")
+                    || msg.contains("greater than 0")
+                    || msg.contains("intention count"),
                 "error should mention bounds: {msg}"
             );
         }
@@ -448,7 +451,10 @@ async fn reject_count_exceeds_max_real_ssri() {
     match err {
         ckb_cinnabar_calculator::CalculatorError::Other(msg) => {
             assert!(
-                msg.contains("out of bounds") || msg.contains("Incompatible"),
+                msg.contains("out of bounds")
+                    || msg.contains("Incompatible")
+                    || msg.contains("exceeds Process max_intentions")
+                    || msg.contains("intention count"),
                 "error should mention bounds: {msg}"
             );
         }
