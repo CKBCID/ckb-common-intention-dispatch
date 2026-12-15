@@ -346,6 +346,8 @@ name = "cid-intention-filter"
 version = "0.1.0"
 dependencies = [
  "cid-protocol",
+ "serde",
+ "serde_molecule",
 ]
 
 [[package]]
@@ -389,6 +391,8 @@ dependencies = [
  "ckb-cinnabar-verifier",
  "ckb-ssri-std",
  "ckb-std",
+ "serde",
+ "serde_molecule",
 ]
 
 [[package]]

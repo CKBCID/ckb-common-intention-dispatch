@@ -1,9 +1,11 @@
-//! Intention routing (Sequencer) and `Process.filter` wire format.
+//! Intention routing (Sequencer) and Process SSRI wire formats.
 //!
 //! - **Routing / ownership:** [`intention_process_type_id`] /
 //!   [`intention_belongs_to_process`] — Sequencer-only.
-//! - **Filter wire:** request/response framing + reason codes for Process
-//!   business compliance (no ownership re-check).
+//! - **Engine SSRI codec:** [`BatchPlan`] / [`HandleRequest`] via serde_molecule
+//!   (`Process.new_context` / `batch` / `handle` / `assemble`).
+//! - **Legacy filter wire** (reason codes + length-prefix framing) remains for
+//!   on-chain classify / older tooling; the sequencer engine no longer calls it.
 //!
 //! **Not** linked into the CID lock binary — lives outside `cid-protocol` so
 //! CID stays byte-identical across filter work.
@@ -12,11 +14,15 @@
 
 extern crate alloc;
 
+mod codec;
 mod filter;
 mod route;
 
 use alloc::vec::Vec;
 
+pub use codec::{
+    decode_table, encode_table, BatchPlan, HandleRequest, IntentionCell, Order,
+};
 pub use filter::{
     decode_filter_request, decode_filter_response, encode_filter_request, encode_filter_response,
     FilterCell, FilterRequest, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM,

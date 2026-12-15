@@ -131,6 +131,48 @@ impl AssembledTx {
     pub fn as_molecule_bytes(&self) -> &[u8] {
         &self.packed
     }
+
+    /// Rebuild with merged `cell_deps` (first-wins by out_point).
+    ///
+    /// Used by sequencers that supply execution code deps outside the opaque
+    /// assemble context (no draft tx in the engine SSRI interface).
+    pub fn with_merged_cell_deps(&self, extra: &[CellDep]) -> Self {
+        let mut deps = self.cell_deps.clone();
+        for dep in extra {
+            if !deps
+                .iter()
+                .any(|d| d.out_point().as_slice() == dep.out_point().as_slice())
+            {
+                deps.push(dep.clone());
+            }
+        }
+        let tx = Transaction::new_builder()
+            .raw(
+                RawTransaction::new_builder()
+                    .inputs(self.inputs.clone().pack())
+                    .outputs(self.outputs.clone().pack())
+                    .outputs_data(
+                        self.outputs_data
+                            .iter()
+                            .map(|d| d.as_slice().pack())
+                            .pack(),
+                    )
+                    .cell_deps(deps.clone().pack())
+                    .header_deps(self.header_deps.clone().pack())
+                    .build(),
+            )
+            .witnesses(self.witnesses.clone().pack())
+            .build();
+        Self {
+            packed: tx.as_slice().to_vec(),
+            inputs: self.inputs.clone(),
+            outputs: self.outputs.clone(),
+            outputs_data: self.outputs_data.clone(),
+            cell_deps: deps,
+            header_deps: self.header_deps.clone(),
+            witnesses: self.witnesses.clone(),
+        }
+    }
 }
 
 /// Legacy alias kept for call-site clarity during the PartialTx → AssembledTx rename.
