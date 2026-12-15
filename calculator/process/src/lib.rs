@@ -1265,9 +1265,8 @@ mod tests {
             cell_deps: vec![sample_code_dep()],
         };
         let mut known = build_known_cells(&intentions, &process, &extras).unwrap();
-        // Change the cell served to the guest so the host draft guard does not
-        // intercept the below-minimum case. Handle still sees min capacity in
-        // the wire cell; assemble re-loads from host and rejects.
+        // Keep the wire cell at the minimum so handle selects it. Lower only
+        // the live cell's capacity so assemble rejects it on revalidation.
         let (output, _) = known.get_mut(intentions[0].out_point.as_slice()).unwrap();
         *output = output
             .clone()

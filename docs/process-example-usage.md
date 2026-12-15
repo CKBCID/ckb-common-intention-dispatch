@@ -120,9 +120,13 @@ beneficiary, and rejects capacities below its Process-local minimum:
 |----------|-------|--------|
 | `MIN_DEPOSIT_CAPACITY` | 600 CKB | `crates/cid-process-example-policy` (shared by on-chain contract + calculator/CLI) |
 
-Enforced in Process lock Verify (own DigestOk only), `Process.assemble`, and the
-calculator draft path. xUDT Intentions are not subject to this CKB deposit
-minimum (token amount rules are separate).
+`Process.handle` skips below-minimum CKB deposits and keeps eligible Intentions
+in the same batch. If none are eligible, `Process.assemble` returns `None` and
+the calculator reports a skipped round. During assembly, the Process rechecks
+selected live cells and returns `DepositBelowMinimum` (39) for a below-minimum
+CKB deposit. On-chain Process lock Verify enforces the same minimum for its own
+DigestOk CKB inputs. xUDT Intentions are exempt from this minimum (token amount
+rules are separate).
 
 ### Upgrading an existing Process deployment
 

@@ -148,10 +148,14 @@ input. After host dep merge, fee must match the **final** molecule length
 cell below occupied capacity, assemble / fee adjust fails with
 `CapacityInsufficient` (37).
 
-The example pays the fee from the Process state. CKB Intention capacity below
-Process `MIN_DEPOSIT_CAPACITY` returns `DepositBelowMinimum` (39). The
-calculator rejects a non-empty `funding_cells` list and rejects CKB deposits
-below that minimum before calling the guest.
+The example pays the fee from the Process state. The calculator rejects a
+non-empty `funding_cells` list before calling the guest. `Process.handle` skips
+individual CKB Intentions below `MIN_DEPOSIT_CAPACITY`. If none are eligible,
+`Process.assemble` returns `None` and the calculator reports a skipped round.
+Otherwise, assembly reloads the selected live cells and returns
+`DepositBelowMinimum` (39) if a selected CKB deposit falls below the minimum.
+On-chain Process lock Verify also enforces the minimum for its own DigestOk
+CKB inputs.
 
 ## Host-query syscalls (ckb-ssri-std)
 
