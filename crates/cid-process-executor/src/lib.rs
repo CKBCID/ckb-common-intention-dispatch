@@ -662,7 +662,7 @@ mod tests {
         .encode()
         .unwrap();
 
-        let cells = vec![
+        let cells = [
             process_draft_cell(
                 OutPoint::new_builder()
                     .tx_hash(Byte32::from_slice(&[0x01; 32]).unwrap())
@@ -972,7 +972,7 @@ mod tests {
             + 1
             + type_id.args().raw_data().len();
         let occupiedish = occupied_bytes as u64 * 100_000_000;
-        let cells = vec![
+        let cells = [
             process_draft_cell(
                 OutPoint::new_builder()
                     .tx_hash(Byte32::from_slice(&[0x01; 32]).unwrap())
