@@ -97,9 +97,9 @@ impl ProcessExecutor {
 
     /// Convenience: seed `host` from `cells`, run new_context → handle → assemble.
     ///
-    /// The first cell with a type script is treated as the Process state; the
-    /// rest are Intentions fed to `handle`. Returns [`ExecutorError::InvalidResponse`]
-    /// when assemble skips (`None`).
+    /// Follows `Process.batch`: Intentions are fed in chunks of `handle_size`,
+    /// and counts above `max_intentions` are rejected (no silent truncate).
+    /// Returns [`ExecutorError::InvalidResponse`] when assemble skips (`None`).
     pub fn assemble_from_cells(&self, cells: &[DraftCell]) -> Result<AssembledTx, ExecutorError> {
         let host = MockHost::new();
         host.insert_block_hash(0, [0xAB; 32]);
@@ -124,11 +124,27 @@ impl ProcessExecutor {
                 data: c.data.clone(),
             })
             .collect();
+
+        let plan = self.get_batch_plan()?;
+        if plan.max_intentions == 0 || plan.handle_size == 0 {
+            return Err(ExecutorError::InvalidResponse(
+                "Process.batch returned invalid zero max_intentions/handle_size".into(),
+            ));
+        }
+        if intentions.len() as u32 > plan.max_intentions {
+            return Err(ExecutorError::InvalidResponse(format!(
+                "intention count {} exceeds Process max_intentions {}",
+                intentions.len(),
+                plan.max_intentions
+            )));
+        }
+
         let mut context = self.new_context()?;
-        if !intentions.is_empty() {
+        let handle_size = plan.handle_size as usize;
+        for chunk in intentions.chunks(handle_size) {
             let req = cid_intention_filter::HandleRequest {
                 context,
-                intentions,
+                intentions: chunk.to_vec(),
             };
             context = self.handle(&req)?;
         }
@@ -263,6 +279,44 @@ mod tests {
         };
         let bytes = encode_handle_request(&req).unwrap();
         assert_eq!(decode_handle_request(&bytes).unwrap(), req);
+    }
+
+    #[test]
+    fn with_merged_cell_deps_preserves_raw_version() {
+        use ckb_types::core::DepType;
+        use ckb_types::packed::{
+            Bytes, CellDep, CellInput, CellOutput, OutPoint, RawTransaction, Transaction,
+        };
+        use ckb_types::prelude::*;
+
+        let version = 7u32.pack();
+        let tx = Transaction::new_builder()
+            .raw(
+                RawTransaction::new_builder()
+                    .version(version)
+                    .inputs(
+                        vec![CellInput::new_builder()
+                            .previous_output(OutPoint::default())
+                            .build()]
+                        .pack(),
+                    )
+                    .outputs(vec![CellOutput::new_builder().capacity(100u64.pack()).build()].pack())
+                    .outputs_data(vec![Bytes::default()].pack())
+                    .build(),
+            )
+            .build();
+        let assembled = AssembledTx::from_bytes(tx.as_slice()).expect("parse");
+        let dep = CellDep::new_builder()
+            .out_point(OutPoint::default())
+            .dep_type(DepType::Code.into())
+            .build();
+        let merged = assembled.with_merged_cell_deps(&[dep]);
+        let rebuilt = Transaction::from_slice(merged.as_molecule_bytes()).expect("reparse");
+        let got: u32 = rebuilt.raw().version().unpack();
+        assert_eq!(
+            got, 7,
+            "with_cell_deps must preserve RawTransaction.version"
+        );
     }
 
     #[test]
@@ -503,11 +557,11 @@ mod tests {
             result
         );
 
-        // Count=5 (> max_intentions)
+        // Count=5 (> max_intentions): reject before handle (no silent truncate).
         let cells = make_assemble_cells(5);
         let result = executor.assemble_from_cells(&cells);
         assert!(
-            matches!(result, Err(ExecutorError::Incompatible(21))),
+            matches!(result, Err(ExecutorError::InvalidResponse(ref msg)) if msg.contains("max_intentions")),
             "should reject count=5: {:?}",
             result
         );

@@ -255,6 +255,17 @@ pub fn assemble_handler(
     Ok(tx.as_slice().to_vec())
 }
 
+fn indexer_script_hash(script: &IndexerScript) -> Result<[u8; 32], ProcessError> {
+    let code_hash =
+        Byte32::from_slice(&script.code_hash).map_err(|_| ProcessError::HostQueryFailed)?;
+    let packed = Script::new_builder()
+        .code_hash(code_hash)
+        .hash_type(script.hash_type)
+        .args(script.args.clone().pack())
+        .build();
+    Ok(packed.calc_script_hash().unpack())
+}
+
 fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
     let search_key = SearchKey {
         script: IndexerScript {
@@ -265,13 +276,25 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
         script_type: ScriptType::Type,
         script_search_mode: None, // prefix default
         filter: None,
+        // Metadata only — compare type script from the page before loading data.
         with_data: Some(false),
         group_by_transaction: None,
     };
     let mut cursor: Vec<u8> = Vec::new();
     loop {
         let page = host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
+        // Exhausted indexer pages may return a nonempty cursor such as `0x`.
+        if page.objects.is_empty() {
+            break;
+        }
         for cell in &page.objects {
+            let Some(typ) = cell.output.type_.as_ref() else {
+                continue;
+            };
+            let hash = indexer_script_hash(typ)?;
+            if hash != process_type_hash {
+                continue;
+            }
             let op = OutPoint::new_builder()
                 .tx_hash(
                     Byte32::from_slice(&cell.out_point.tx_hash)
@@ -279,18 +302,11 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
                 )
                 .index(cell.out_point.index)
                 .build();
+            // Load live cell (incl. data) only after the type-hash match.
             let live = host::get_cell_by_out_point(&op)?;
-            let typ = live
-                .output
-                .type_()
-                .to_opt()
-                .ok_or(ProcessError::HostQueryFailed)?;
-            let hash: [u8; 32] = typ.calc_script_hash().unpack();
-            if hash == process_type_hash {
-                return Ok((op, live));
-            }
+            return Ok((op, live));
         }
-        if page.last_cursor.is_empty() {
+        if page.last_cursor.is_empty() || page.last_cursor == cursor {
             break;
         }
         cursor = page.last_cursor;

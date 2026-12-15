@@ -43,16 +43,18 @@ outputs:
   - optional change
 
 cell_deps / header_deps / witnesses:
-  - filled by Process.assemble as needed
+  - filled by Process.assemble as needed (example may leave `cell_deps` empty)
 ```
 
-The backend **must not** rewrite or fill anything in the molecule transaction
-returned by `Process.assemble` — including witnesses. Capacity balance and fee
-are Process responsibilities; submit the returned bytes unchanged.
-
-(The example calculator merges required code `cell_deps` after assemble —
-first-wins by out_point — for the sample Process, which leaves deps empty in
-the guest response.)
+**Example submit path (host merge):** the sample Process guest may return a
+complete molecule `Transaction` with **empty** `cell_deps`. The calculator /
+sequencer then merges required code deps (CID, Process, xUDT — first-wins by
+out_point) and **re-sizes the Process recreate fee** to
+`FeeRate(FEE_RATE).fee(serialized_size_in_block)` on the **final** molecule
+(including those deps). Witness encodings and non-fee fields stay as returned
+by assemble; do not invent inputs/outputs. Other Processes may emit their own
+deps — ownership of `cell_deps` remains an open implementation choice; this
+repo’s example keeps host-merge + post-merge fee adjust.
 
 ## Sequencer flow (new_context → batch → handle → assemble)
 
@@ -132,17 +134,18 @@ binary as lock. Assemble and Verify do (via
 
 - **stdin:** opaque context bytes
 - **stdout:** empty = none (skip round); otherwise packed molecule `Transaction`
-  that is **complete and directly submittable**: `inputs`, `outputs`,
-  `outputs_data`, `cell_deps`, `header_deps`, `witnesses`. Submit these bytes
-  without rewriting structure (including witness encodings).
+  with `inputs`, `outputs`, `outputs_data`, `cell_deps`, `header_deps`,
+  `witnesses`. The example guest may leave `cell_deps` empty; the host merges
+  submit deps and adjusts fee (see above) before broadcast.
 
 Guest resolution uses host-query syscalls (below). The example Process finds
-its state cell via `get_cells` (TYPE_ID prefix search matched to Intention
-`process_type_hash`), recreates the Process cell (capacity minus fee =
-`FeeRate(FEE_RATE).fee(serialized_size_in_block)`, with
-`serialized_size_in_block = molecule_len + 4`), emits one beneficiary per
-kept Intention, and attaches one empty witness per input. If fee would drop
-the state cell below occupied capacity, assemble returns
+its state cell via `get_cells` (TYPE_ID prefix search: compare each page cell’s
+type script hash to Intention `process_type_hash`, then load the matched live
+cell), recreates the Process cell (capacity minus a guest-side fee estimate),
+emits one beneficiary per kept Intention, and attaches one empty witness per
+input. After host dep merge, fee must match the **final** molecule length
+(`serialized_size_in_block = molecule_len + 4`). If fee would drop the state
+cell below occupied capacity, assemble / fee adjust fails with
 `CapacityInsufficient` (37).
 
 The example pays the fee from the Process state. CKB Intention capacity below

@@ -171,9 +171,13 @@ impl AssembledTx {
     }
 
     fn with_cell_deps(&self, deps: Vec<CellDep>) -> Self {
+        let version = Transaction::from_slice(&self.packed)
+            .map(|tx| tx.raw().version())
+            .unwrap_or_default();
         let tx = Transaction::new_builder()
             .raw(
                 RawTransaction::new_builder()
+                    .version(version)
                     .inputs(self.inputs.clone().pack())
                     .outputs(self.outputs.clone().pack())
                     .outputs_data(self.outputs_data.iter().map(|d| d.as_slice().pack()).pack())

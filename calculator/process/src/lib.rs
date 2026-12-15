@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use cid_process_example_policy::fee_from_tx_molecule_len;
 use cid_process_executor::{AssembledTx, HostQuery, MockHost, ProcessExecutor};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_calculator::{
@@ -13,8 +14,8 @@ use ckb_cinnabar_calculator::{
     },
     re_exports::ckb_types::{
         core::{DepType, ScriptHashType},
-        packed::{CellDep, CellOutput, OutPoint, Script, Transaction},
-        prelude::{Builder, Entity, Pack, Unpack},
+        packed::{CellDep, CellOutput, OutPoint, RawTransaction, Script, Transaction},
+        prelude::{Builder, Entity, Pack, PackVec, Unpack},
     },
     rpc::RPC,
     skeleton::{CellDepEx, CellInputEx, CellOutputEx, ScriptEx, TransactionSkeleton, WitnessEx},
@@ -415,6 +416,89 @@ fn merge_submit_cell_deps(assembled: &AssembledTx, deps: &[CellDep]) -> Result<A
         .map_err(|e| CalculatorError::Other(format!("merge cell_deps: {e}")))
 }
 
+/// Occupied capacity (shannons) matching the example Process guest formula.
+fn occupied_capacity_shannons(output: &CellOutput, data_len: usize) -> u64 {
+    let lock = output.lock();
+    let mut bytes = 8 + 32 + 1 + lock.args().raw_data().len() + data_len;
+    if let Some(type_script) = output.type_().to_opt() {
+        bytes += 32 + 1 + type_script.args().raw_data().len();
+    }
+    bytes as u64 * 100_000_000
+}
+
+/// After host-side cell_deps merge, re-size the Process recreate fee to the
+/// **final** molecule length. Does not decide who "owns" cell_deps — only
+/// keeps fee matched to the transaction that will be submitted.
+fn adjust_fee_after_cell_deps_merge(
+    assembled: &AssembledTx,
+    process: &ProcessStateCell,
+) -> Result<AssembledTx> {
+    let required = fee_from_tx_molecule_len(assembled.as_molecule_bytes().len() as u64);
+    let tx = Transaction::from_slice(assembled.as_molecule_bytes())
+        .map_err(|e| CalculatorError::Other(format!("Transaction molecule: {e:?}")))?;
+    let raw = tx.raw();
+    let mut outputs: Vec<CellOutput> = raw.outputs().into_iter().collect();
+    if outputs.is_empty() {
+        return Err(CalculatorError::Other(
+            "assembled tx has no outputs to adjust fee".into(),
+        ));
+    }
+
+    let process_type = process.type_script.as_slice();
+    let idx = outputs
+        .iter()
+        .position(|o| {
+            o.type_()
+                .to_opt()
+                .map(|t| t.as_slice() == process_type)
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| {
+            CalculatorError::Other("Process recreate output not found for fee adjust".into())
+        })?;
+
+    let data_len = assembled
+        .outputs_data
+        .get(idx)
+        .map(|d| d.len())
+        .unwrap_or(0);
+    let occupied = occupied_capacity_shannons(&outputs[idx], data_len);
+    let new_cap = process.capacity.checked_sub(required).ok_or_else(|| {
+        CalculatorError::Other(format!(
+            "Process capacity {} cannot cover final fee {required}",
+            process.capacity
+        ))
+    })?;
+    if new_cap < occupied {
+        return Err(CalculatorError::Other(format!(
+            "final fee {required} would drop Process recreate below occupied {occupied}"
+        )));
+    }
+
+    let current: u64 = outputs[idx].capacity().unpack();
+    if new_cap >= current {
+        // Already paid enough (or more); do not raise capacity / refund.
+        return Ok(assembled.clone());
+    }
+
+    outputs[idx] = outputs[idx].clone().as_builder().capacity(new_cap).build();
+    let rebuilt = Transaction::new_builder()
+        .raw(
+            RawTransaction::new_builder()
+                .version(raw.version())
+                .cell_deps(raw.cell_deps())
+                .header_deps(raw.header_deps())
+                .inputs(raw.inputs())
+                .outputs(outputs.pack())
+                .outputs_data(raw.outputs_data())
+                .build(),
+        )
+        .witnesses(tx.witnesses())
+        .build();
+    AssembledTx::from_bytes(rebuilt.as_slice())
+        .map_err(|e| CalculatorError::Other(format!("reparse after fee adjust: {e}")))
+}
+
 fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
     intentions: &[IntentionCell],
     process: &ProcessStateCell,
@@ -465,6 +549,7 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
         .map(|d| d.cell_dep.clone())
         .collect();
     let assembled = merge_submit_cell_deps(&assembled, &deps)?;
+    let assembled = adjust_fee_after_cell_deps_merge(&assembled, process)?;
 
     let skeleton = skeleton_from_assembled(&assembled, &known)?;
     Ok((skeleton, assembled, vec![]))
@@ -1387,6 +1472,43 @@ mod tests {
         // Submit path: packed bytes survive skeleton round-trip with plain witnesses.
         let round = assembled_tx_round_trip_bytes(&assembled).expect("round-trip");
         assert_eq!(round, assembled.as_molecule_bytes());
+    }
+
+    #[test]
+    fn test_fee_covers_final_size_after_cell_deps_merge() {
+        let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
+        if !std::path::Path::new(&format!("{bin_dir}/{PROCESS_CONTRACT_NAME}")).exists() {
+            eprintln!("Skipping test: binary not built");
+            return;
+        }
+        let rpc = FakeRpcClient::default();
+        let (process, intentions) = sample_process_and_intention();
+        let process_cap_in = process.capacity;
+        let (skeleton, assembled, _) = process_digest_ok_with_extras(
+            &rpc,
+            intentions,
+            process,
+            AssembleExtras {
+                funding_cells: vec![],
+                cell_deps: vec![sample_code_dep()],
+            },
+            bin_dir,
+        )
+        .expect("digest with merged deps");
+        assert!(
+            !assembled.cell_deps.is_empty(),
+            "host must merge submit cell_deps"
+        );
+        let process_cap_out = skeleton.outputs[0].capacity_shannons();
+        let fee = process_cap_in
+            .checked_sub(process_cap_out)
+            .expect("fee deducted from Process recreate");
+        let molecule_len = assembled.as_molecule_bytes().len() as u64;
+        let min = fee_from_tx_molecule_len(molecule_len);
+        assert!(
+            fee >= min,
+            "post-merge fee {fee} must cover final-size fee {min} (molecule_len={molecule_len})"
+        );
     }
 
     #[test]
