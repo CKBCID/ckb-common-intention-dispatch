@@ -261,7 +261,7 @@ fn find_process_state() -> Result<ProcessState, ProcessError> {
             .tx_hash(
                 Byte32::from_slice(&obj.out_point.tx_hash).map_err(|_| ProcessError::HostQueryFailed)?,
             )
-            .index(obj.out_point.index.pack())
+            .index(obj.out_point.index)
             .build();
         let cell = host::get_cell_by_out_point(&out_point)?;
         if ProcessLockArgs::decode(&cell.output.lock().args().raw_data()).is_err() {
