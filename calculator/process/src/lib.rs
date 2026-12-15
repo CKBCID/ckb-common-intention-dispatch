@@ -13,8 +13,8 @@ use ckb_cinnabar_calculator::{
     },
     re_exports::ckb_types::{
         core::{DepType, ScriptHashType},
-        packed::{CellDep, CellOutput, OutPoint, RawTransaction, Script, Transaction},
-        prelude::{Builder, Entity, Pack, PackVec, Unpack},
+        packed::{CellDep, CellOutput, OutPoint, Script, Transaction},
+        prelude::{Builder, Entity, Pack, Unpack},
     },
     rpc::RPC,
     skeleton::{CellDepEx, CellInputEx, CellOutputEx, ScriptEx, TransactionSkeleton, WitnessEx},
@@ -297,10 +297,8 @@ pub fn process_handle_cells(
         context: context.to_vec(),
         intentions: cells.to_vec(),
     };
-    let bytes = cid_intention_filter::encode_handle_request(&req)
-        .map_err(|e| CalculatorError::Other(format!("encode handle request: {:?}", e)))?;
     executor
-        .handle(&bytes)
+        .handle(&req)
         .map_err(|e| CalculatorError::Other(format!("Process.handle: {e}")))
 }
 
@@ -404,30 +402,17 @@ fn build_known_and_host(
 /// Merge calculator-supplied cell_deps into an assembled molecule Transaction.
 ///
 /// The example Process guest leaves `cell_deps` empty (discovered deps are a
-/// sequencer/calculator concern for this sample). Submit tooling injects the
-/// required code deps here without changing inputs/outputs/witnesses.
-fn inject_cell_deps(assembled: &AssembledTx, deps: &[CellDep]) -> Result<AssembledTx> {
-    if deps.is_empty() {
-        return Ok(assembled.clone());
-    }
-    let tx = Transaction::from_slice(assembled.as_molecule_bytes())
-        .map_err(|e| CalculatorError::Other(format!("Transaction molecule: {:?}", e)))?;
-    let raw = tx.raw();
-    let merged = Transaction::new_builder()
-        .raw(
-            RawTransaction::new_builder()
-                .version(raw.version())
-                .cell_deps(deps.to_vec().pack())
-                .header_deps(raw.header_deps())
-                .inputs(raw.inputs())
-                .outputs(raw.outputs())
-                .outputs_data(raw.outputs_data())
-                .build(),
-        )
-        .witnesses(tx.witnesses())
-        .build();
-    AssembledTx::from_bytes(merged.as_slice())
-        .map_err(|e| CalculatorError::Other(format!("reparse after cell_deps inject: {e}")))
+/// sequencer/calculator concern for this sample). Submit tooling merges the
+/// required code deps here (first-wins by out_point) without replacing any
+/// deps the guest may have emitted.
+///
+/// Uses molecule bytes because calculator and executor may link different
+/// `ckb_types` package versions (same wire format).
+fn merge_submit_cell_deps(assembled: &AssembledTx, deps: &[CellDep]) -> Result<AssembledTx> {
+    let dep_bytes: Vec<Vec<u8>> = deps.iter().map(|d| d.as_slice().to_vec()).collect();
+    assembled
+        .with_merged_cell_dep_bytes(&dep_bytes)
+        .map_err(|e| CalculatorError::Other(format!("merge cell_deps: {e}")))
 }
 
 fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
@@ -479,7 +464,7 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
         .iter()
         .map(|d| d.cell_dep.clone())
         .collect();
-    let assembled = inject_cell_deps(&assembled, &deps)?;
+    let assembled = merge_submit_cell_deps(&assembled, &deps)?;
 
     let skeleton = skeleton_from_assembled(&assembled, &known)?;
     Ok((skeleton, assembled, vec![]))
@@ -696,9 +681,9 @@ mod tests {
     use ckb_cinnabar_calculator::operation::basic::AddCellDep;
     use ckb_cinnabar_calculator::re_exports::ckb_types::core::DepType;
     use ckb_cinnabar_calculator::re_exports::ckb_types::packed::{
-        Bytes as PackedBytes, WitnessArgs,
+        Bytes as PackedBytes, RawTransaction, WitnessArgs,
     };
-    use ckb_cinnabar_calculator::re_exports::ckb_types::prelude::Unpack;
+    use ckb_cinnabar_calculator::re_exports::ckb_types::prelude::{PackVec, Unpack};
     use ckb_cinnabar_calculator::re_exports::ckb_types::H256;
     use ckb_cinnabar_calculator::simulation::{
         always_success_script, fake_outpoint, FakeRpcClient,
@@ -1794,7 +1779,9 @@ mod tests {
         };
         let ok = encode_handle_request(&req).unwrap();
         assert!(ok.len() < HANDLE_STDIN_MAX);
-        executor.handle(&ok).expect("small handle must be accepted");
+        executor
+            .handle_bytes(&ok)
+            .expect("small handle must be accepted");
 
         let over_req = HandleRequest {
             context: ctx,
@@ -1807,7 +1794,7 @@ mod tests {
         let over = encode_handle_request(&over_req).unwrap();
         assert!(over.len() > HANDLE_STDIN_MAX);
         let err = executor
-            .handle(&over)
+            .handle_bytes(&over)
             .expect_err("> HANDLE_STDIN_MAX must fail");
         assert!(
             matches!(

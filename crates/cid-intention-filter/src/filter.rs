@@ -37,6 +37,16 @@ pub enum Order {
     Desc,
 }
 
+impl Order {
+    /// Molecule union item id (`Asc = 0`, `Desc = 1`), for indexer order mapping.
+    pub fn as_u64(self) -> u64 {
+        match self {
+            Order::Asc => 0,
+            Order::Desc => 1,
+        }
+    }
+}
+
 /// `Process.batch` stdout: max Intentions this round, scan order, handle chunk size.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BatchPlan {
@@ -61,24 +71,36 @@ pub struct HandleRequest {
     pub intentions: Vec<IntentionCell>,
 }
 
+/// Encode a molecule table with `is_struct = false` (generic serde_molecule helper).
+pub fn encode_table<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_molecule::Error> {
+    serde_molecule::to_vec(value, false)
+}
+
+/// Decode a molecule table with `is_struct = false` (generic serde_molecule helper).
+pub fn decode_table<'de, T: Deserialize<'de>>(
+    bytes: &'de [u8],
+) -> Result<T, serde_molecule::Error> {
+    serde_molecule::from_slice(bytes, false)
+}
+
 /// Encode a [`BatchPlan`] for `Process.batch` stdout.
 pub fn encode_batch_plan(plan: &BatchPlan) -> Result<Vec<u8>, CodecError> {
-    serde_molecule::to_vec(plan, false).map_err(|_| CodecError::Encode)
+    encode_table(plan).map_err(|_| CodecError::Encode)
 }
 
 /// Decode a [`BatchPlan`] from `Process.batch` stdout.
 pub fn decode_batch_plan(bytes: &[u8]) -> Result<BatchPlan, CodecError> {
-    serde_molecule::from_slice(bytes, false).map_err(|_| CodecError::Decode)
+    decode_table(bytes).map_err(|_| CodecError::Decode)
 }
 
 /// Encode a [`HandleRequest`] for `Process.handle` stdin.
 pub fn encode_handle_request(req: &HandleRequest) -> Result<Vec<u8>, CodecError> {
-    serde_molecule::to_vec(req, false).map_err(|_| CodecError::Encode)
+    encode_table(req).map_err(|_| CodecError::Encode)
 }
 
 /// Decode a [`HandleRequest`] from `Process.handle` stdin.
 pub fn decode_handle_request(bytes: &[u8]) -> Result<HandleRequest, CodecError> {
-    serde_molecule::from_slice(bytes, false).map_err(|_| CodecError::Decode)
+    decode_table(bytes).map_err(|_| CodecError::Decode)
 }
 
 #[cfg(test)]
@@ -116,6 +138,8 @@ mod tests {
         // order field starts at offset 0x14 → bytes[0x14..0x18] = Asc id 0.
         assert_eq!(&bytes[0x14..0x18], &[0x00, 0x00, 0x00, 0x00]);
         assert_eq!(decode_batch_plan(&bytes).unwrap(), plan);
+        assert_eq!(Order::Asc.as_u64(), 0);
+        assert_eq!(Order::Desc.as_u64(), 1);
     }
 
     #[test]

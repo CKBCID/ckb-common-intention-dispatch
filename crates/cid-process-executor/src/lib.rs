@@ -50,10 +50,23 @@ impl ProcessExecutor {
 
     /// Feed Intentions into the Process via SSRI `Process.handle`.
     ///
-    /// `request` is [`cid_intention_filter::encode_handle_request`] bytes.
-    /// Returns updated opaque context bytes. Does not use host queries — cell
+    /// Encodes [`cid_intention_filter::HandleRequest`] with serde_molecule and
+    /// returns updated opaque context bytes. Does not use host queries — cell
     /// payloads are embedded in the request (empty MockHost).
-    pub fn handle(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
+    pub fn handle(
+        &self,
+        request: &cid_intention_filter::HandleRequest,
+    ) -> Result<Vec<u8>, ExecutorError> {
+        if self.binary.is_empty() {
+            return Err(ExecutorError::VmError("empty binary".into()));
+        }
+        let stdin = cid_intention_filter::encode_handle_request(request)
+            .map_err(|e| ExecutorError::InvalidResponse(format!("handle request: {:?}", e)))?;
+        vm::call_ssri_method(&self.binary, "Process.handle", &stdin)
+    }
+
+    /// `Process.handle` with pre-encoded stdin bytes.
+    pub fn handle_bytes(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
@@ -117,10 +130,7 @@ impl ProcessExecutor {
                 context,
                 intentions,
             };
-            let bytes = cid_intention_filter::encode_handle_request(&req).map_err(|e| {
-                ExecutorError::InvalidResponse(format!("encode handle request: {:?}", e))
-            })?;
-            context = self.handle(&bytes)?;
+            context = self.handle(&req)?;
         }
         self.assemble(&context, host)?.ok_or_else(|| {
             ExecutorError::InvalidResponse("assemble returned none (skip round)".into())
@@ -733,9 +743,7 @@ mod tests {
             context,
             intentions,
         };
-        let bytes = cid_intention_filter::encode_handle_request(&req)
-            .map_err(|e| ExecutorError::InvalidResponse(format!("encode handle: {:?}", e)))?;
-        executor.handle(&bytes)
+        executor.handle(&req)
     }
 
     #[test]

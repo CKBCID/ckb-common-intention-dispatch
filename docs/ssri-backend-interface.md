@@ -50,8 +50,9 @@ The backend **must not** rewrite or fill anything in the molecule transaction
 returned by `Process.assemble` — including witnesses. Capacity balance and fee
 are Process responsibilities; submit the returned bytes unchanged.
 
-(The example calculator may inject required code `cell_deps` after assemble for
-the sample Process, which leaves deps empty in the guest response.)
+(The example calculator merges required code `cell_deps` after assemble —
+first-wins by out_point — for the sample Process, which leaves deps empty in
+the guest response.)
 
 ## Sequencer flow (new_context → batch → handle → assemble)
 
