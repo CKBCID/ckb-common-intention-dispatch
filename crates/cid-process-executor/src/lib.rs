@@ -184,7 +184,10 @@ mod tests {
             handle_size: 4,
         };
         let bytes = cid_intention_filter::encode_batch_plan(&plan).unwrap();
-        assert_eq!(cid_intention_filter::decode_batch_plan(&bytes).unwrap(), plan);
+        assert_eq!(
+            cid_intention_filter::decode_batch_plan(&bytes).unwrap(),
+            plan
+        );
     }
 
     #[test]
@@ -850,9 +853,7 @@ mod tests {
         };
         let executor = ProcessExecutor::new(binary);
         let cells = make_assemble_cells(1);
-        let assembled = executor
-            .assemble_from_cells(&cells)
-            .expect("assemble");
+        let assembled = executor.assemble_from_cells(&cells).expect("assemble");
         for input in &assembled.inputs {
             let since: u64 = input.since().unpack();
             assert_eq!(since, 0, "new assemble builds inputs with since=0");

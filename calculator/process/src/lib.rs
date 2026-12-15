@@ -474,7 +474,11 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
         .map_err(|e| CalculatorError::Other(format!("executor assemble failed: {}", e)))?
         .ok_or_else(|| CalculatorError::Other("Process.assemble skipped this round".into()))?;
 
-    let deps: Vec<CellDep> = extras.cell_deps.iter().map(|d| d.cell_dep.clone()).collect();
+    let deps: Vec<CellDep> = extras
+        .cell_deps
+        .iter()
+        .map(|d| d.cell_dep.clone())
+        .collect();
     let assembled = inject_cell_deps(&assembled, &deps)?;
 
     let skeleton = skeleton_from_assembled(&assembled, &known)?;
@@ -1182,8 +1186,8 @@ mod tests {
             .as_builder()
             .capacity(MIN_DEPOSIT_CAPACITY - 1)
             .build();
-        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
-            .unwrap();
+        let context =
+            process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir).unwrap();
         let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(39))),
@@ -1269,8 +1273,8 @@ mod tests {
             .build();
         // Handle accepts the wire Intention (business classify does not check
         // process_type_hash). Assemble re-loads the host cell and rejects.
-        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
-            .unwrap();
+        let context =
+            process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir).unwrap();
         let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(21))),
@@ -1689,12 +1693,8 @@ mod tests {
                 c
             })
             .collect();
-        let ctx = process_handle(
-            &process_new_context(bin_dir).unwrap(),
-            &with_lock,
-            bin_dir,
-        )
-        .expect("handle");
+        let ctx = process_handle(&process_new_context(bin_dir).unwrap(), &with_lock, bin_dir)
+            .expect("handle");
         assert_ne!(ctx, process_new_context(bin_dir).unwrap());
         process_digest_ok_with_extras(
             &rpc,
@@ -1763,8 +1763,7 @@ mod tests {
             funding_cells: vec![],
             cell_deps: vec![sample_code_dep()],
         };
-        let known =
-            build_known_cells(std::slice::from_ref(&intention), &process, &extras).unwrap();
+        let known = build_known_cells(std::slice::from_ref(&intention), &process, &extras).unwrap();
         let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
         let result = executor.assemble(&ctx1, seed_mock_from_known(&known).unwrap());
         assert!(

@@ -7,13 +7,15 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_handle_request, encode_batch_plan, read_capped_from, BatchPlan, FILTER_ACCEPTED,
-    HANDLE_STDIN_MAX, IntentionCell, Order,
+    decode_handle_request, encode_batch_plan, read_capped_from, BatchPlan, IntentionCell, Order,
+    FILTER_ACCEPTED, HANDLE_STDIN_MAX,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
-use ckb_ssri_std::indexer::{Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey};
+use ckb_ssri_std::indexer::{
+    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey,
+};
 use ckb_std::ckb_types::packed::{
     Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
 };
@@ -189,11 +191,7 @@ pub fn assemble_handler(
 
     // inputs: Process state first, then Intentions (since = 0).
     let mut inputs = Vec::with_capacity(1 + intentions.len());
-    inputs.push(
-        CellInput::new_builder()
-            .previous_output(process_op)
-            .build(),
-    );
+    inputs.push(CellInput::new_builder().previous_output(process_op).build());
     for intention in &intentions {
         inputs.push(
             CellInput::new_builder()
@@ -272,8 +270,7 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
     };
     let mut cursor: Vec<u8> = Vec::new();
     loop {
-        let page =
-            host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
+        let page = host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
         for cell in &page.objects {
             let op = OutPoint::new_builder()
                 .tx_hash(
