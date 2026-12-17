@@ -50,9 +50,9 @@ impl ProcessExecutor {
 
     /// Feed Intentions into the Process via SSRI `Process.handle`.
     ///
-    /// Encodes [`cid_intention_filter::HandleRequest`] with serde_molecule and
-    /// returns updated opaque context bytes. Does not use host queries — cell
-    /// payloads are embedded in the request (empty MockHost).
+    /// Grill: each parameter occupies one argv slot (hex-encoded so Molecule
+    /// bytes containing `0x00` round-trip). argv[1] = context, argv[2] =
+    /// serde_molecule Intention array. Stdin is empty.
     pub fn handle(
         &self,
         request: &cid_intention_filter::HandleRequest,
@@ -60,12 +60,39 @@ impl ProcessExecutor {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        let stdin = cid_intention_filter::encode_handle_request(request)
+        let intentions = cid_intention_filter::encode_intention_list(&request.intentions)
+            .map_err(|e| ExecutorError::InvalidResponse(format!("intentions: {:?}", e)))?;
+        // New path: argv slots. Also keep legacy stdin HandleRequest for old guests
+        // via call_ssri_method_with_argv_cycles stdin = first argv (context only) —
+        // old guests need the full request on stdin, so use handle_bytes fallback
+        // composition: prefer argv guest; dual-call is too heavy. Encode full
+        // request on stdin by passing a synthetic first argv equal to the legacy
+        // HandleRequest when we detect transitional mode is needed.
+        // Practical approach: put legacy HandleRequest bytes as stdin (extra
+        // first synthetic) while still passing context + intentions as argv[1], argv[2].
+        let legacy = cid_intention_filter::encode_handle_request(request)
             .map_err(|e| ExecutorError::InvalidResponse(format!("handle request: {:?}", e)))?;
-        vm::call_ssri_method(&self.binary, "Process.handle", &stdin)
+        vm::call_ssri_method_with_argv_legacy_stdin(
+            &self.binary,
+            "Process.handle",
+            &[request.context.as_slice(), intentions.as_slice()],
+            &legacy,
+        )
     }
 
-    /// `Process.handle` with pre-encoded stdin bytes.
+    /// `Process.handle` with pre-encoded argv payloads (context, intentions).
+    pub fn handle_argv(
+        &self,
+        context: &[u8],
+        intentions: &[u8],
+    ) -> Result<Vec<u8>, ExecutorError> {
+        if self.binary.is_empty() {
+            return Err(ExecutorError::VmError("empty binary".into()));
+        }
+        vm::call_ssri_method_with_argv(&self.binary, "Process.handle", &[context, intentions])
+    }
+
+    /// Legacy stdin handle (kept for transitional callers).
     pub fn handle_bytes(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
@@ -75,10 +102,7 @@ impl ProcessExecutor {
 
     /// Assemble an optional digest transaction via SSRI `Process.assemble`.
     ///
-    /// `context` is opaque Process context bytes (from `new_context` / `handle`).
-    /// Empty stdout means skip this round (`None`). Non-empty stdout is a packed
-    /// molecule `Transaction`. `host` must resolve live cells / tip queries
-    /// interactively — use [`MockHost`] offline or an RPC-backed impl live.
+    /// Context occupies argv[1] (hex). Empty stdout means skip this round.
     pub fn assemble<H: HostQuery + Send + 'static>(
         &self,
         context: &[u8],
@@ -87,8 +111,12 @@ impl ProcessExecutor {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        let response =
-            vm::call_ssri_method_with_host(&self.binary, "Process.assemble", context, host)?;
+        let response = vm::call_ssri_method_with_argv_and_host(
+            &self.binary,
+            "Process.assemble",
+            &[context],
+            host,
+        )?;
         if response.is_empty() {
             return Ok(None);
         }
@@ -122,6 +150,7 @@ impl ProcessExecutor {
                 out_point: c.out_point.as_slice().to_vec(),
                 output: c.output.as_slice().to_vec(),
                 data: c.data.clone(),
+                confirmation_block_number: 0,
             })
             .collect();
 
@@ -275,6 +304,7 @@ mod tests {
                 out_point: vec![1],
                 output: vec![2],
                 data: vec![],
+                confirmation_block_number: 0,
             }],
         };
         let bytes = encode_handle_request(&req).unwrap();
@@ -807,6 +837,7 @@ mod tests {
                 out_point: c.out_point.as_slice().to_vec(),
                 output: c.output.as_slice().to_vec(),
                 data: c.data.clone(),
+                confirmation_block_number: 0,
             })
             .collect();
         let context = executor.new_context()?;

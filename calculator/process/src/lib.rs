@@ -186,6 +186,7 @@ pub struct IntentionCell {
     /// Verify authenticates Intention lock `code_hash`/`hash_type` against
     /// ProcessLockArgs. `None` is rejected (no silent `[0xC1; 32]` placeholder).
     pub lock: Option<Script>,
+    confirmation_block_number: 0,
 }
 
 /// Process state cell for full-tx assemble.
@@ -247,6 +248,7 @@ pub fn intention_to_wire_cell(intention: &IntentionCell) -> Result<WireIntention
         out_point: intention.out_point.as_slice().to_vec(),
         output: output.as_slice().to_vec(),
         data: intention.data.clone(),
+        confirmation_block_number: 0,
     })
 }
 
@@ -871,6 +873,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: Some(intention_lock),
+            confirmation_block_number: 0,
         }];
         (process, intentions)
     }
@@ -1421,6 +1424,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: None,
+            confirmation_block_number: 0,
         }];
         match process_digest_ok(&rpc, intentions, bin_dir) {
             Err(CalculatorError::Other(msg)) => {
@@ -1709,6 +1713,7 @@ mod tests {
             data,
             type_script: type_script.map(|s| s.as_slice().to_vec()),
             lock: Some(lock),
+            confirmation_block_number: 0,
         }
     }
 
@@ -1893,6 +1898,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: Some(lock.clone()),
+            confirmation_block_number: 0,
         };
 
         let cid_lock = CidScript {
@@ -1941,6 +1947,7 @@ mod tests {
                 out_point: vec![1],
                 output: vec![2],
                 data: vec![],
+                confirmation_block_number: 0,
             }],
         };
         let ok = encode_handle_request(&req).unwrap();
@@ -1955,6 +1962,7 @@ mod tests {
                 out_point: vec![1],
                 output: vec![2],
                 data: vec![0xCD; HANDLE_STDIN_MAX],
+                confirmation_block_number: 0,
             }],
         };
         let over = encode_handle_request(&over_req).unwrap();

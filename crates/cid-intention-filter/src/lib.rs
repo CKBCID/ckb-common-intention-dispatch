@@ -18,8 +18,9 @@ mod route;
 use alloc::vec::Vec;
 
 pub use filter::{
-    decode_batch_plan, decode_handle_request, decode_table, encode_batch_plan,
-    encode_handle_request, encode_table, BatchPlan, HandleRequest, IntentionCell, Order,
+    decode_batch_plan, decode_handle_request, decode_intention_list, decode_table, encode_batch_plan,
+    encode_handle_request, encode_intention_list, encode_table, BatchPlan, HandleRequest,
+    IntentionCell, IntentionList, Order,
     FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
     FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
 };

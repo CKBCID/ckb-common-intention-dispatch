@@ -825,6 +825,7 @@ async fn timeout_burn_rejects_shaved_refund() {
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
     seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+    let process = seed_process_cell(&mut rpc);
     let skeleton = prepared_skeleton(&rpc);
     let intention = seed_intention(
         &mut rpc,
@@ -843,6 +844,7 @@ async fn timeout_burn_rejects_shaved_refund() {
         CKB_CAPACITY - MAX_REFUND_FEE,
         None,
         judge,
+        outpoint_ids(&process),
     );
     let err = verify(&rpc, skeleton, vec![ix])
         .await
@@ -1107,6 +1109,7 @@ async fn timeout_burn_at_threshold() {
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
     seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+    let process = seed_process_cell(&mut rpc);
     let skeleton = prepared_skeleton(&rpc);
     let args = cid_args(process_type_hash(), b"timeout");
     let intention = seed_intention(&mut rpc, &skeleton, args, CKB_CAPACITY, None, PACK_BLOCK);
@@ -1120,6 +1123,7 @@ async fn timeout_burn_at_threshold() {
         CKB_CAPACITY,
         None,
         judge,
+        outpoint_ids(&process),
     );
     verify(&rpc, skeleton, vec![ix])
         .await
@@ -1215,7 +1219,8 @@ async fn unsupported_asset_is_rejected_before_each_cid_burn_hop() {
             CKB_CAPACITY,
             type_script.map(|script| (script, XUDT_AMOUNT)),
             judge,
-        );
+        outpoint_ids(&process),
+    );
 
         for (hop, instruction) in [
             ("DigestOk", digest),
@@ -1244,6 +1249,7 @@ async fn timeout_burn_xudt() {
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
     seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+    let process = seed_process_cell(&mut rpc);
     let skeleton = prepared_skeleton(&rpc);
     let args = cid_args(process_type_hash(), b"timeout-xudt");
     let xudt = xudt_type_script();
@@ -1265,6 +1271,7 @@ async fn timeout_burn_xudt() {
         CKB_CAPACITY,
         Some((xudt, XUDT_AMOUNT)),
         judge,
+        outpoint_ids(&process),
     );
     verify(&rpc, skeleton, vec![ix])
         .await
@@ -1418,6 +1425,7 @@ async fn fail_timeout_not_reached() {
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
     seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+    let process = seed_process_cell(&mut rpc);
     let skeleton = prepared_skeleton(&rpc);
     let args = cid_args(process_type_hash(), b"early");
     let intention = seed_intention(&mut rpc, &skeleton, args, CKB_CAPACITY, None, PACK_BLOCK);
@@ -1431,6 +1439,7 @@ async fn fail_timeout_not_reached() {
         CKB_CAPACITY,
         None,
         judge,
+        outpoint_ids(&process),
     );
     let err = verify(&rpc, skeleton, vec![ix]).await.expect_err("early");
     assert_eq!(exit(err), ERROR_TIMEOUT_NOT_REACHED);
@@ -1514,6 +1523,7 @@ async fn rejects_xudt_refund_capacity_theft() {
     for timeout in [false, true] {
         let mut rpc = FakeRpcClient::default();
         seed_fakenet_xudt_cell(&mut rpc);
+        let process = seed_process_cell(&mut rpc);
         let skeleton = prepared_skeleton(&rpc);
         let xudt = xudt_type_script();
         let intention = seed_intention(
@@ -1534,7 +1544,8 @@ async fn rejects_xudt_refund_capacity_theft() {
                 CKB_CAPACITY - 100_000_000,
                 Some((xudt, XUDT_AMOUNT)),
                 PACK_BLOCK + TIMEOUT_BLOCKS,
-            )
+        outpoint_ids(&process),
+    )
         } else {
             digest_incompatible(
                 outpoint_ids(&intention),

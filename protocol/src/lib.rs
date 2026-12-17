@@ -22,7 +22,10 @@ pub const CID_VERSION: u8 = 0;
 /// Process Type Hash prefix length (blake2b script hash).
 pub const PROCESS_TYPE_HASH_LEN: usize = 32;
 
-/// Timeout window in blocks (~36h at ~12s/block). Dual-written: on-chain Verify
+/// Legacy fixed timeout (~36h at ~12s/block). On-chain TimeoutBurn now reads
+/// timeout from the Process state cell in CellDep (first serde_molecule field).
+/// Kept for off-chain callers / tests that have not migrated.
+/// Dual-written historically: on-chain Verify
 /// and off-chain Calculate/tests **must** stay in sync.
 pub const TIMEOUT_BLOCKS: u64 = 10800;
 

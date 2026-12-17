@@ -31,9 +31,9 @@ use ckb_common_intention_dispatcher_calculator::{
 };
 
 use crate::faker::{
-    dest_lock, dest_script, outpoint_ids, script_to_cid, seed_fakenet_xudt_cell, seed_header,
-    seed_intention, user_lock, user_lock_cid, xudt_type_script, CKB_CAPACITY, CONTRACT_BIN,
-    CONTRACT_NAME, PACK_BLOCK, USER_CELL_CAPACITY, XUDT_AMOUNT, XUDT_BIN,
+    dest_lock, dest_script, encode_process_timeout_data, outpoint_ids, script_to_cid,
+    seed_fakenet_xudt_cell, seed_header, seed_intention, user_lock, user_lock_cid, xudt_type_script,
+    CKB_CAPACITY, CONTRACT_BIN, CONTRACT_NAME, PACK_BLOCK, USER_CELL_CAPACITY, XUDT_AMOUNT, XUDT_BIN,
 };
 
 const CID_CONTRACT_NAME: &str = "ckb_common_intention_dispatcher";
@@ -238,8 +238,17 @@ fn seed_process_example_cell(
     lock_script: Script,
     type_script: Script,
 ) -> OutPoint {
+    seed_process_example_cell_with_data(rpc, lock_script, type_script, vec![])
+}
+
+fn seed_process_example_cell_with_data(
+    rpc: &mut FakeRpcClient,
+    lock_script: Script,
+    type_script: Script,
+    data: Vec<u8>,
+) -> OutPoint {
     let cell =
-        CellOutputEx::new_from_scripts(lock_script, Some(type_script), vec![], Some(CKB_CAPACITY))
+        CellOutputEx::new_from_scripts(lock_script, Some(type_script), data, Some(CKB_CAPACITY))
             .expect("process example cell");
     let out = fake_outpoint();
     rpc.insert_fake_cell(out.clone(), cell, Some(fake_header_view(2, 2, 2)));
@@ -1076,6 +1085,14 @@ fn digest_ok_plus_timeout_burn(
     let type_a = process_example_type_script(b"process-type-id-v0".to_vec());
     let process_a =
         seed_process_example_cell(&mut rpc, process_example_lock_script(), type_a.clone());
+    // Separate Process type for TimeoutBurn B so DigestOk A and TimeoutBurn B stay independent.
+    let type_b = process_example_type_script(b"process-type-id-timeout-b".to_vec());
+    let process_b = seed_process_example_cell_with_data(
+        &mut rpc,
+        process_example_lock_script(),
+        type_b.clone(),
+        encode_process_timeout_data(TIMEOUT_BLOCKS),
+    );
     let user_b = always_success_script(vec![0xBB]);
     let payload_v = always_success_script(vec![0xCC]);
     seed_user_lock_cell(&mut rpc, user_b.clone(), USER_CELL_CAPACITY);
@@ -1094,7 +1111,7 @@ fn digest_ok_plus_timeout_burn(
         &mut rpc,
         &skeleton,
         encode_cid_args(
-            [0xAB; 32],
+            process_example_type_hash(&type_b),
             script_to_cid(&user_b),
             Payload::from_script(&script_to_cid(&payload_v)).expect("payload V"),
         ),
@@ -1111,6 +1128,7 @@ fn digest_ok_plus_timeout_burn(
         CKB_CAPACITY,
         None,
         judge,
+        outpoint_ids(&process_b),
     );
     let payment = if independent_payment_output {
         Some(AddOutputCell {

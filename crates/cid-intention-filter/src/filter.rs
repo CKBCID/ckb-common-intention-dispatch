@@ -55,12 +55,16 @@ pub struct BatchPlan {
     pub handle_size: u32,
 }
 
-/// One Intention candidate: packed molecule `OutPoint`, packed `CellOutput`, data.
+/// One Intention candidate: packed molecule `OutPoint`, packed `CellOutput`, data,
+/// and confirmation block height (grill 2026-12-17).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct IntentionCell {
     pub out_point: Vec<u8>,
     pub output: Vec<u8>,
     pub data: Vec<u8>,
+    /// Block height where this Intention cell was confirmed.
+    /// Used when payload `order_time` is 0 (first order).
+    pub confirmation_block_number: u64,
 }
 
 /// `Process.handle` stdin: current context bytes + Intention chunk.
@@ -93,9 +97,28 @@ pub fn decode_batch_plan(bytes: &[u8]) -> Result<BatchPlan, CodecError> {
     decode_table(bytes).map_err(|_| CodecError::Decode)
 }
 
-/// Encode a [`HandleRequest`] for `Process.handle` stdin.
+/// Encode a [`HandleRequest`] for legacy `Process.handle` stdin.
 pub fn encode_handle_request(req: &HandleRequest) -> Result<Vec<u8>, CodecError> {
     encode_table(req).map_err(|_| CodecError::Encode)
+}
+
+/// Encode the Intention dynvec for argv-slot transport (grill: separate argv).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct IntentionList {
+    #[serde(with = "serde_molecule::dynvec_serde")]
+    pub intentions: Vec<IntentionCell>,
+}
+
+pub fn encode_intention_list(intentions: &[IntentionCell]) -> Result<Vec<u8>, CodecError> {
+    encode_table(&IntentionList {
+        intentions: intentions.to_vec(),
+    })
+    .map_err(|_| CodecError::Encode)
+}
+
+pub fn decode_intention_list(bytes: &[u8]) -> Result<Vec<IntentionCell>, CodecError> {
+    let list: IntentionList = decode_table(bytes).map_err(|_| CodecError::Decode)?;
+    Ok(list.intentions)
 }
 
 /// Decode a [`HandleRequest`] from `Process.handle` stdin.
@@ -169,11 +192,13 @@ mod tests {
                     out_point: vec![1, 2, 3],
                     output: vec![4, 5],
                     data: vec![],
+                confirmation_block_number: 0,
                 },
                 IntentionCell {
                     out_point: vec![9],
                     output: vec![8, 7, 6],
                     data: vec![0xAB],
+                confirmation_block_number: 0,
                 },
             ],
         };
@@ -182,6 +207,31 @@ mod tests {
         // Table header then molecule bytes for context `[aa]`.
         assert!(bytes.len() > 12);
         assert_eq!(&bytes[12..17], &[0x01, 0x00, 0x00, 0x00, 0xAA]);
+    }
+
+    #[test]
+    fn intention_list_preserves_zero_bytes() {
+        use alloc::format;
+        let cell = IntentionCell {
+            out_point: vec![0x00, 0x01, 0x00],
+            output: vec![0x00],
+            data: vec![0x00, 0xAB, 0x00],
+            confirmation_block_number: 42,
+        };
+        let bytes = encode_intention_list(alloc::vec![cell.clone()].as_slice()).unwrap();
+        assert!(bytes.iter().any(|b| *b == 0), "molecule must contain zero bytes");
+        // Hex transport must round-trip (same path as SSRI argv slots).
+        let hex: alloc::string::String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        let mut decoded_hex = Vec::new();
+        let h = hex.as_bytes();
+        let mut i = 0;
+        while i + 1 < h.len() {
+            let s = core::str::from_utf8(&h[i..i + 2]).unwrap();
+            decoded_hex.push(u8::from_str_radix(s, 16).unwrap());
+            i += 2;
+        }
+        assert_eq!(decoded_hex, bytes);
+        assert_eq!(decode_intention_list(&decoded_hex).unwrap(), vec![cell]);
     }
 
     #[test]
