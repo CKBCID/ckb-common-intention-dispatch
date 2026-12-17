@@ -171,6 +171,7 @@ fn mock_intention(i: u32, process_type_hash: [u8; 32]) -> IntentionCell {
         data: vec![],
         type_script: None,
         lock: Some(lock),
+            confirmation_block_number: 0,
     }
 }
 
@@ -1254,7 +1255,8 @@ async fn assemble_and_verify_data2_beneficiary() {
             data: vec![],
             type_script: None,
             lock: Some(lock),
-        }],
+                confirmation_block_number: 0,
+    }],
         process,
         minimal_code_deps(),
         CONTRACT_BIN,
@@ -1555,7 +1557,8 @@ async fn assemble_and_verify_xudt_beneficiary() {
             data: XUDT_AMOUNT.to_le_bytes().to_vec(),
             type_script: Some(xudt_packed.as_slice().to_vec()),
             lock: Some(intention_lock),
-        }],
+                confirmation_block_number: 0,
+    }],
         process_state,
         AssembleExtras {
             funding_cells: vec![],

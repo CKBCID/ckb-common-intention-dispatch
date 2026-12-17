@@ -62,21 +62,11 @@ impl ProcessExecutor {
         }
         let intentions = cid_intention_filter::encode_intention_list(&request.intentions)
             .map_err(|e| ExecutorError::InvalidResponse(format!("intentions: {:?}", e)))?;
-        // New path: argv slots. Also keep legacy stdin HandleRequest for old guests
-        // via call_ssri_method_with_argv_cycles stdin = first argv (context only) —
-        // old guests need the full request on stdin, so use handle_bytes fallback
-        // composition: prefer argv guest; dual-call is too heavy. Encode full
-        // request on stdin by passing a synthetic first argv equal to the legacy
-        // HandleRequest when we detect transitional mode is needed.
-        // Practical approach: put legacy HandleRequest bytes as stdin (extra
-        // first synthetic) while still passing context + intentions as argv[1], argv[2].
-        let legacy = cid_intention_filter::encode_handle_request(request)
-            .map_err(|e| ExecutorError::InvalidResponse(format!("handle request: {:?}", e)))?;
-        vm::call_ssri_method_with_argv_legacy_stdin(
+        // Grill: each parameter is one argv slot (hex). No legacy stdin.
+        vm::call_ssri_method_with_argv(
             &self.binary,
             "Process.handle",
             &[request.context.as_slice(), intentions.as_slice()],
-            &legacy,
         )
     }
 

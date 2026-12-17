@@ -392,7 +392,7 @@ fn refund_burn<T: RPC>(
             name: format!("process-state-timeout-{index}"),
             tx_hash,
             index,
-            dep_type: DepType::Code,
+            dep_type: DepType::Code.into(),
             with_data: true,
         }));
     }

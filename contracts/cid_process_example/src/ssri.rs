@@ -7,7 +7,7 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_handle_request, encode_batch_plan, read_capped_from, BatchPlan, IntentionCell, Order,
+    decode_intention_list, encode_batch_plan, read_capped_from, BatchPlan, IntentionCell, Order,
     FILTER_ACCEPTED, HANDLE_STDIN_MAX,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
@@ -81,12 +81,24 @@ pub fn batch_handler(
 /// in context (up to `BATCH_MAX`). Does not use host queries.
 pub fn handle_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let raw = read_stdin_capped(HANDLE_STDIN_MAX)?;
-    let req = decode_handle_request(&raw).map_err(|_| ProcessError::ReadFailed)?;
-    let mut ctx = decode_context(&req.context)?;
-    for cell in &req.intentions {
+    let args = args.with_offset(1);
+    if args.len() < 2 {
+        return Err(ProcessError::ReadFailed);
+    }
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions_raw = args
+        .as_bytes(1)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions =
+        decode_intention_list(&intentions_raw).map_err(|_| ProcessError::ReadFailed)?;
+    let mut ctx = decode_context(&context_bytes)?;
+    for cell in &intentions {
         if ctx.intentions.len() as u32 >= BATCH_MAX {
             return Err(ProcessError::IncompatibleBatch);
         }
@@ -113,9 +125,13 @@ struct IntentionView {
 /// (TYPE_ID prefix search matched to Intention `process_type_hash`).
 pub fn assemble_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let context_bytes = read_stdin_capped(HANDLE_STDIN_MAX)?;
+    let args = args.with_offset(1);
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
     let ctx = decode_context(&context_bytes)?;
     if ctx.intentions.is_empty() {
         return Ok(Vec::new());

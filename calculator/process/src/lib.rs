@@ -186,7 +186,7 @@ pub struct IntentionCell {
     /// Verify authenticates Intention lock `code_hash`/`hash_type` against
     /// ProcessLockArgs. `None` is rejected (no silent `[0xC1; 32]` placeholder).
     pub lock: Option<Script>,
-    confirmation_block_number: 0,
+    pub confirmation_block_number: u64,
 }
 
 /// Process state cell for full-tx assemble.
