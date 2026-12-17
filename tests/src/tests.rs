@@ -1454,6 +1454,18 @@ async fn fail_header_missing() {
     let skeleton = prepared_skeleton(&rpc);
     let args = cid_args(process_type_hash(), b"no-hdr");
     let intention = seed_intention(&mut rpc, &skeleton, args, CKB_CAPACITY, None, PACK_BLOCK);
+    // Timeout path requires Process state as cell dep; omit pack header.
+    let process = seed_process_cell(&mut rpc);
+    let (tx_hash, index) = outpoint_ids(&process);
+    let dep = Instruction::new(vec![Box::new(
+        ckb_cinnabar_calculator::operation::basic::AddCellDep {
+            name: "process-state-timeout".into(),
+            tx_hash,
+            index,
+            dep_type: ckb_cinnabar_calculator::types::DepType::Code,
+            with_data: true,
+        },
+    )]);
 
     let ix = Instruction::<FakeRpcClient>::new(vec![
         Box::new(
@@ -1477,11 +1489,10 @@ async fn fail_header_missing() {
             type_id: false,
         }),
     ]);
-    let err = verify(&rpc, skeleton, vec![ix]).await.expect_err("header");
+    let err = verify(&rpc, skeleton, vec![dep, ix]).await.expect_err("header");
     assert_eq!(exit(err), ERROR_HEADER_MISSING);
 }
 
-#[tokio::test]
 async fn fail_zero_asset() {
     require_binary();
     let mut rpc = FakeRpcClient::default();
