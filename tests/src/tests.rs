@@ -1219,8 +1219,8 @@ async fn unsupported_asset_is_rejected_before_each_cid_burn_hop() {
             CKB_CAPACITY,
             type_script.map(|script| (script, XUDT_AMOUNT)),
             judge,
-        outpoint_ids(&process),
-    );
+            outpoint_ids(&process),
+        );
 
         for (hop, instruction) in [
             ("DigestOk", digest),
@@ -1489,10 +1489,13 @@ async fn fail_header_missing() {
             type_id: false,
         }),
     ]);
-    let err = verify(&rpc, skeleton, vec![dep, ix]).await.expect_err("header");
+    let err = verify(&rpc, skeleton, vec![dep, ix])
+        .await
+        .expect_err("header");
     assert_eq!(exit(err), ERROR_HEADER_MISSING);
 }
 
+#[tokio::test]
 async fn fail_zero_asset() {
     require_binary();
     let mut rpc = FakeRpcClient::default();
@@ -1555,8 +1558,8 @@ async fn rejects_xudt_refund_capacity_theft() {
                 CKB_CAPACITY - 100_000_000,
                 Some((xudt, XUDT_AMOUNT)),
                 PACK_BLOCK + TIMEOUT_BLOCKS,
-        outpoint_ids(&process),
-    )
+                outpoint_ids(&process),
+            )
         } else {
             digest_incompatible(
                 outpoint_ids(&intention),

@@ -71,18 +71,15 @@ impl ProcessExecutor {
     }
 
     /// `Process.handle` with pre-encoded argv payloads (context, intentions).
-    pub fn handle_argv(
-        &self,
-        context: &[u8],
-        intentions: &[u8],
-    ) -> Result<Vec<u8>, ExecutorError> {
+    pub fn handle_argv(&self, context: &[u8], intentions: &[u8]) -> Result<Vec<u8>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
         vm::call_ssri_method_with_argv(&self.binary, "Process.handle", &[context, intentions])
     }
 
-    /// Legacy stdin handle (kept for transitional callers).
+    /// Legacy stdin handle (kept for transitional callers). argv-only guests —
+    /// including the in-tree example Process — reject it.
     pub fn handle_bytes(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
@@ -134,15 +131,7 @@ impl ProcessExecutor {
                 cell.data.clone(),
             );
         }
-        let intentions: Vec<cid_intention_filter::IntentionCell> = feed
-            .iter()
-            .map(|c| cid_intention_filter::IntentionCell {
-                out_point: c.out_point.as_slice().to_vec(),
-                output: c.output.as_slice().to_vec(),
-                data: c.data.clone(),
-                confirmation_block_number: 0,
-            })
-            .collect();
+        let intentions = wire_intentions(feed);
 
         let plan = self.get_batch_plan()?;
         if plan.max_intentions == 0 || plan.handle_size == 0 {
@@ -173,13 +162,28 @@ impl ProcessExecutor {
     }
 }
 
-/// Build an Intention draft cell with its complete, resolved lock script.
+/// Wire Intention cells for `Process.handle`. Each item carries the height
+/// that confirmed the cell (grill 9.25) — never a hardcoded zero.
+fn wire_intentions(feed: &[DraftCell]) -> Vec<cid_intention_filter::IntentionCell> {
+    feed.iter()
+        .map(|c| cid_intention_filter::IntentionCell {
+            out_point: c.out_point.as_slice().to_vec(),
+            output: c.output.as_slice().to_vec(),
+            data: c.data.clone(),
+            confirmation_block_number: c.confirmation_block_number,
+        })
+        .collect()
+}
+
+/// Build an Intention draft cell with its complete, resolved lock script and
+/// the block height that confirmed it.
 pub fn intention_draft_cell(
     out_point: OutPoint,
     lock: Script,
     capacity: u64,
     type_script: Option<Script>,
     data: Vec<u8>,
+    confirmation_block_number: u64,
 ) -> DraftCell {
     let mut output = CellOutput::new_builder()
         .capacity(capacity.pack())
@@ -191,6 +195,7 @@ pub fn intention_draft_cell(
         out_point,
         output: output.build(),
         data,
+        confirmation_block_number,
     }
 }
 
@@ -211,6 +216,8 @@ pub fn process_draft_cell(
         out_point,
         output,
         data,
+        // Not an Intention: no order time to carry.
+        confirmation_block_number: 0,
     }
 }
 
@@ -543,9 +550,30 @@ mod tests {
                 100_000_000_000,
                 None,
                 vec![],
+                1_000 + i as u64,
             ));
         }
         cells
+    }
+
+    #[test]
+    fn wire_intentions_carries_confirmation_height() {
+        let cells = make_assemble_cells(2);
+        let wire = wire_intentions(&cells[1..]);
+        assert_eq!(wire.len(), 2);
+        assert_eq!(
+            wire[0].confirmation_block_number,
+            cells[1].confirmation_block_number
+        );
+        assert_eq!(
+            wire[1].confirmation_block_number,
+            cells[2].confirmation_block_number
+        );
+        assert_ne!(wire[0].confirmation_block_number, 0);
+        assert_ne!(
+            wire[0].confirmation_block_number,
+            wire[1].confirmation_block_number
+        );
     }
 
     #[test]
@@ -702,6 +730,7 @@ mod tests {
                 100_000_000_000,
                 None,
                 vec![],
+                1_000,
             ),
         ];
         let assembled = executor
@@ -821,15 +850,7 @@ mod tests {
         executor: &ProcessExecutor,
         cells: &[DraftCell],
     ) -> Result<Vec<u8>, ExecutorError> {
-        let intentions: Vec<cid_intention_filter::IntentionCell> = cells
-            .iter()
-            .map(|c| cid_intention_filter::IntentionCell {
-                out_point: c.out_point.as_slice().to_vec(),
-                output: c.output.as_slice().to_vec(),
-                data: c.data.clone(),
-                confirmation_block_number: 0,
-            })
-            .collect();
+        let intentions = wire_intentions(cells);
         let context = executor.new_context()?;
         let req = cid_intention_filter::HandleRequest {
             context,
@@ -1013,6 +1034,7 @@ mod tests {
                 100_000_000_000,
                 None,
                 vec![],
+                1_000,
             ),
         ];
         let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);

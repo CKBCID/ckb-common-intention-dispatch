@@ -32,8 +32,9 @@ use ckb_common_intention_dispatcher_calculator::{
 
 use crate::faker::{
     dest_lock, dest_script, encode_process_timeout_data, outpoint_ids, script_to_cid,
-    seed_fakenet_xudt_cell, seed_header, seed_intention, user_lock, user_lock_cid, xudt_type_script,
-    CKB_CAPACITY, CONTRACT_BIN, CONTRACT_NAME, PACK_BLOCK, USER_CELL_CAPACITY, XUDT_AMOUNT, XUDT_BIN,
+    seed_fakenet_xudt_cell, seed_header, seed_intention, user_lock, user_lock_cid,
+    xudt_type_script, CKB_CAPACITY, CONTRACT_BIN, CONTRACT_NAME, PACK_BLOCK, USER_CELL_CAPACITY,
+    XUDT_AMOUNT, XUDT_BIN,
 };
 
 const CID_CONTRACT_NAME: &str = "ckb_common_intention_dispatcher";
@@ -171,7 +172,7 @@ fn mock_intention(i: u32, process_type_hash: [u8; 32]) -> IntentionCell {
         data: vec![],
         type_script: None,
         lock: Some(lock),
-            confirmation_block_number: 0,
+        confirmation_block_number: 0,
     }
 }
 
@@ -1255,8 +1256,8 @@ async fn assemble_and_verify_data2_beneficiary() {
             data: vec![],
             type_script: None,
             lock: Some(lock),
-                confirmation_block_number: 0,
-    }],
+            confirmation_block_number: 0,
+        }],
         process,
         minimal_code_deps(),
         CONTRACT_BIN,
@@ -1557,8 +1558,8 @@ async fn assemble_and_verify_xudt_beneficiary() {
             data: XUDT_AMOUNT.to_le_bytes().to_vec(),
             type_script: Some(xudt_packed.as_slice().to_vec()),
             lock: Some(intention_lock),
-                confirmation_block_number: 0,
-    }],
+            confirmation_block_number: 0,
+        }],
         process_state,
         AssembleExtras {
             funding_cells: vec![],

@@ -192,13 +192,13 @@ mod tests {
                     out_point: vec![1, 2, 3],
                     output: vec![4, 5],
                     data: vec![],
-                confirmation_block_number: 0,
+                    confirmation_block_number: 0,
                 },
                 IntentionCell {
                     out_point: vec![9],
                     output: vec![8, 7, 6],
                     data: vec![0xAB],
-                confirmation_block_number: 0,
+                    confirmation_block_number: 0,
                 },
             ],
         };
@@ -219,7 +219,7 @@ mod tests {
             confirmation_block_number: 42,
         };
         let bytes = encode_intention_list(alloc::vec![cell.clone()].as_slice()).unwrap();
-        assert!(bytes.iter().any(|b| *b == 0), "molecule must contain zero bytes");
+        assert!(bytes.contains(&0), "molecule must contain zero bytes");
         // Hex transport must round-trip (same path as SSRI argv slots).
         let hex: alloc::string::String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
         let mut decoded_hex = Vec::new();

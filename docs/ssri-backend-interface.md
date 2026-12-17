@@ -10,11 +10,19 @@ Authoritative contract between the off-chain SSRI host (backend) and
 | **lock** | Process contract, referenced by its **code Type ID** (`hash_type = type`) |
 | **type** | Built-in **TYPE_ID** script (`code_hash = TYPE_ID`, `hash_type = type`, unique args) |
 | **identity** | Script hash of the TYPE_ID type script (= Intention `process_type_hash`) |
+| **data** | `serde_molecule` table whose **first field** is `timeout_blocks: u64` |
 
 CID only checks that this type hash appears in **both** inputs and outputs
 (`has_matching_process`). All app-layer rules run in the Process **lock**,
 including **TYPE_ID continuity** (Process lock input type hash == output type
 hash) and forbidding that Type ID on non-Process-lock outputs.
+
+**Timeout is Process-configured.** CID `timeout_burn` reads `timeout_blocks`
+from this state cell in **CellDep** (never Input/Output), located by type
+script hash == the Intention's `process_type_hash`. The cell must therefore be
+attached as a CellDep on every timeout reclaim; a missing or undecodable state
+cell fails closed. This replaces the old fixed `TIMEOUT_BLOCKS = 10800`
+constant — a breaking change that does not preserve old live Intentions.
 
 **Process lock args** encode CID Intention lock identity plus an instance salt:
 
@@ -70,12 +78,13 @@ repo’s example keeps host-merge + post-merge fee adjust.
 4. **`Process.batch`** — empty stdin; stdout is molecule [`BatchPlan`]
    (`max_intentions`, `order` Asc/Desc, `handle_size`).
 5. **Scan** up to `max_intentions` Intentions in `order` from the sequencer cursor.
-6. **`Process.handle`** — feed context + Intention chunks of size `handle_size`.
+6. **`Process.handle`** — feed context + Intention chunks of size `handle_size`
+   as argv slots (`argv[1]` context, `argv[2]` `IntentionList`, both hex).
    Each call returns updated opaque context bytes. Business compliance only
    (malformed cell/digest, unsupported asset/action, deposit below Process
    minimum, …) — it does **not** re-check CID Type-ID ownership.
-7. **`Process.assemble`** — stdin is final context bytes; empty stdout = skip
-   this round; otherwise a complete molecule `Transaction`.
+7. **`Process.assemble`** — `argv[1]` (hex) is the final context bytes; empty
+   stdout = skip this round; otherwise a complete molecule `Transaction`.
 
 Host wrappers: `cid_process_example_calculator::{process_new_context,
 process_batch_plan, process_handle}`.
@@ -97,17 +106,32 @@ process_batch_plan, process_handle}`.
 
 ### `Process.handle`
 
-- **stdin:** molecule [`HandleRequest`](../crates/cid-intention-filter/src/filter.rs)
-  via `encode_handle_request`:
-  - `context: Bytes` — current opaque context
-  - `intentions: dynvec of IntentionCell { out_point, output, data }` — packed
-    molecule `OutPoint` / `CellOutput` plus cell data
-  - soft guest stdin cap: `HANDLE_STDIN_MAX` (64 KiB) — not a protocol hard limit
+- **argv:** `argv[0]` is the hex SSRI method id; parameters are hex-encoded
+  argv slots, because Molecule bytes contain `0x00` and raw argv would not
+  round-trip:
+  - `argv[1]` — current opaque context bytes
+  - `argv[2]` — molecule [`IntentionList`](../crates/cid-intention-filter/src/filter.rs)
+    via `encode_intention_list`: a single-field table wrapping a dynvec of
+    `IntentionCell { out_point, output, data, confirmation_block_number }` —
+    packed molecule `OutPoint` / `CellOutput`, cell data, and the block height
+    that confirmed the cell
+  - **stdin is empty** and is not read by the guest
   - **Callers must route first**
 - **stdout:** updated opaque context bytes
 - **Semantics:** Process picks which Intentions to keep in context; sequencer
   does not interpret context. Example Process drops non-accepted cells and
   aborts if context would exceed `max_intentions`.
+
+`confirmation_block_number` is the height that confirmed the Intention cell. It
+is the first-order time whenever the payload's `order_time` is 0, so the
+sequencer must feed it from indexer metadata — never a hardcoded zero. The
+sequencer must also stop dropping lock-identical Intentions during discovery;
+same-lock cells reach `handle` and the settlement-stage limits apply instead.
+
+`HANDLE_STDIN_MAX` (64 KiB) remains exported only for the legacy stdin
+transport (`ProcessExecutor::handle_bytes`), which the argv-only example guest
+rejects. It is not a protocol limit: argv sizing is the host's budget
+(executor `MAX_HOST_BUFFER`).
 
 Business reason codes (shared with on-chain Verify / assemble classification):
 
@@ -132,7 +156,7 @@ binary as lock. Assemble and Verify do (via
 
 ### `Process.assemble`
 
-- **stdin:** opaque context bytes
+- **argv:** `argv[1]` — final opaque context bytes (hex); stdin is not read
 - **stdout:** empty = none (skip round); otherwise packed molecule `Transaction`
   with `inputs`, `outputs`, `outputs_data`, `cell_deps`, `header_deps`,
   `witnesses`. The example guest may leave `cell_deps` empty; the host merges

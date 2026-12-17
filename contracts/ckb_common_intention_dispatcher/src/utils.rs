@@ -356,7 +356,6 @@ pub fn parse_args(raw: &[u8]) -> Result<CidArgs> {
     CidArgs::decode(raw).map_err(|_| CidError::ArgsInvalid.into())
 }
 
-
 /// Read Process-configured timeout (blocks) from the matching state cell in CellDep.
 ///
 /// Convention (grill 2026-12-17): Process state cell data is a serde_molecule
@@ -400,5 +399,7 @@ fn read_timeout_blocks_first_field(data: &[u8]) -> Result<u64> {
     if offset0 + 8 > data.len() {
         return Err(CidError::ArgsInvalid.into());
     }
-    Ok(u64::from_le_bytes(data[offset0..offset0 + 8].try_into().unwrap()))
+    Ok(u64::from_le_bytes(
+        data[offset0..offset0 + 8].try_into().unwrap(),
+    ))
 }

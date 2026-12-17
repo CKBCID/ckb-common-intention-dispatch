@@ -453,7 +453,14 @@ pub fn call_ssri_method_with_argv_cycles<H: HostQuery + Send + 'static>(
 ) -> Result<Vec<u8>, ExecutorError> {
     // Default stdin = first argv payload (assemble context) for transitional guests.
     let stdin = extra_argv.first().copied().unwrap_or(&[]).to_vec();
-    call_ssri_method_with_argv_cycles_stdin(binary, method_path, extra_argv, &stdin, host, max_cycles)
+    call_ssri_method_with_argv_cycles_stdin(
+        binary,
+        method_path,
+        extra_argv,
+        &stdin,
+        host,
+        max_cycles,
+    )
 }
 
 pub fn call_ssri_method_with_argv_cycles_stdin<H: HostQuery + Send + 'static>(

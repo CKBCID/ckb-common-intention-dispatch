@@ -7,8 +7,7 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_intention_list, encode_batch_plan, read_capped_from, BatchPlan, IntentionCell, Order,
-    FILTER_ACCEPTED, HANDLE_STDIN_MAX,
+    decode_intention_list, encode_batch_plan, BatchPlan, IntentionCell, Order, FILTER_ACCEPTED,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
@@ -74,7 +73,8 @@ pub fn batch_handler(
 
 /// SSRI handler for `Process.handle`.
 ///
-/// Stdin: molecule [`cid_intention_filter::HandleRequest`].
+/// argv[1]: opaque context bytes (hex); argv[2]: molecule
+/// [`cid_intention_filter::IntentionList`] (hex). Stdin is not read.
 /// Stdout: updated opaque context bytes.
 ///
 /// Classifies each Intention for business compliance and keeps accepted cells
@@ -120,9 +120,10 @@ struct IntentionView {
 
 /// SSRI handler for `Process.assemble`.
 ///
-/// Stdin: opaque context bytes. Stdout: empty = skip this round; otherwise a
-/// complete molecule `Transaction`. Resolves Process state via host `get_cells`
-/// (TYPE_ID prefix search matched to Intention `process_type_hash`).
+/// argv[1]: opaque context bytes (hex). Stdout: empty = skip this round;
+/// otherwise a complete molecule `Transaction`. Resolves Process state via
+/// host `get_cells` (TYPE_ID prefix search matched to Intention
+/// `process_type_hash`).
 pub fn assemble_handler(
     _src: &SsriSource,
     args: SsriArgs,
@@ -363,13 +364,6 @@ fn occupied_capacity_shannons(output: &CellOutput, data_len: usize) -> u64 {
         bytes += 32 + 1 + type_script.args().raw_data().len();
     }
     bytes as u64 * SHANNONS_PER_BYTE
-}
-
-fn read_stdin_capped(max: usize) -> Result<Vec<u8>, ProcessError> {
-    read_capped_from(max, |dst| {
-        ckb_std::syscalls::read(0, dst).map_err(|_| cid_intention_filter::CappedReadError::Read)
-    })
-    .map_err(|_| ProcessError::ReadFailed)
 }
 
 fn beneficiary_lock(lock_args: Vec<u8>) -> Script {
