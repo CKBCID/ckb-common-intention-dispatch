@@ -1,0 +1,4 @@
+Intentional CID lock change (grill spec §7.4): TimeoutBurn now reads timeout_blocks
+from the Process state cell supplied in CellDep, so the CID lock binary differs
+from main by design. Approved for CKBCID/ckb-common-intention-dispatcher#24;
+the CID Type ID must be redeployed by the owner.

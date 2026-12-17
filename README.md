@@ -403,11 +403,19 @@ enforce branch protection.
 **CID lock binary guard (dual):** Filter / Sequencer work must not change the
 CID lock. Locally (and in the known deploy / agent environment), run
 `make check-cid-hash` against the absolute pin `CID_LOCK_SHA256`
-(`569f4446…8c3e`). GitHub Actions never uses that absolute pin — runners
+(`3b2981da…77a6`). GitHub Actions never uses that absolute pin — runners
 produce a different hash for the same source — and instead runs
 `make check-cid-unchanged` with the same toolchain against the PR base SHA (on
 `pull_request`) or `github.event.before` (on `push` to `main`). A missing or
 all-zero `before` SHA fails closed rather than skipping the guard.
+
+An intentional CID lock change (for example the state-cell timeout of §7.4) is
+approved by committing a non-empty `cid-lock-change-approved` file that does not
+exist in the base SHA. `check-cid-unchanged` then prints a warning with the
+file's contents and passes; without the marker it still fails closed, and a
+marker inherited from the base is refused, so every CID lock change carries its
+own reviewable approval. Remove the marker from `main` once an approved change
+has landed, otherwise the next intentional change cannot be approved.
 
 Tests include CKB/xUDT delegation without a User Lock input, Process pair
 presence/mismatch checks, a failing executable Process, authorized batch digest,
