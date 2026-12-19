@@ -66,6 +66,7 @@ async fn signed_paths_balance_change_and_bind_outputs() {
     for path in ["create", "digest", "incompatible", "timeout"] {
         let mut rpc = FakeRpcClient::default();
         seed_fakenet_xudt_cell(&mut rpc);
+        seed_process_cell(&mut rpc);
         let mut skeleton = prepared_skeleton(&rpc);
         secp_deps(&mut skeleton);
         let owner = key(1);
@@ -156,6 +157,7 @@ async fn signed_paths_balance_change_and_bind_outputs() {
                     CKB_CAPACITY,
                     None,
                     PACK_BLOCK + TIMEOUT_BLOCKS,
+                    outpoint_ids(&process),
                 )
             }
         });

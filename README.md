@@ -30,7 +30,7 @@ enum:
 |-----|------|-----------------|
 | `digest_ok` | Committed Process Type ID (state cell TYPE_ID type hash) present in **both inputs and outputs** | Destroy; Process **lock** enforces execution; no User Lock input/signature required |
 | `digest_incompatible` | No matching Process pair, User Lock refund present, User Lock absent from inputs | Destroy + User Lock refund; token amount/type exact; CKB capacity within fee window |
-| `timeout_burn` | User Lock in inputs, no matching Process pair, headers prove `judge - pack >= 10800` | Destroy + exact capacity/token refund + User Lock authorization |
+| `timeout_burn` | User Lock in inputs, no matching Process pair, headers prove `judge - pack >= timeout_blocks` (read from the Process state cell in CellDep) | Destroy + exact capacity/token refund + User Lock authorization |
 
 **Delegated execution:** the user chooses `process_type_hash` when creating
 an Intention. That hash is the script hash of the Process state cell’s built-in
@@ -121,9 +121,21 @@ for the expected RISC-V `data_hash` and how to verify it; `deployment/testnet/`
 JSON may still list a stale deployed hash — do not treat that as current until
 the owner updates it post-redeploy.
 
-`TIMEOUT_BLOCKS = 10800` and `MAX_REFUND_FEE = 1_000_000` are dual-written
-on-chain and off-chain. Pack height is the block that committed the Intention;
-judge height is the newest header dep.
+`MAX_REFUND_FEE = 1_000_000` is dual-written on-chain and off-chain. Pack
+height is the block that committed the Intention; judge height is the newest
+header dep.
+
+**Timeout is Process-configured.** `timeout_burn` no longer uses a fixed
+protocol constant. It reads `timeout_blocks` from the Process state cell in
+**CellDep**, identified by type script hash == the Intention's
+`process_type_hash`. Convention: Process state cell data is a `serde_molecule`
+table whose **first field** is `timeout_blocks: u64` (the orderbook's
+`OrderbookState` follows this). The state cell must be attached as a CellDep —
+`timeout_burn(..., process_state)` does that for you; a missing or undecodable
+state cell fails closed (`ProcessMismatch` / `ArgsInvalid`).
+`TIMEOUT_BLOCKS = 10800` survives only as a legacy off-chain constant for
+callers and tests that have not migrated. This is a **breaking change**: old
+live Intentions are not preserved across it.
 
 **Intention capacity / Process deposits:** CKB Intentions require at least one
 shannon above occupied capacity. xUDT Intentions can use their occupied
@@ -140,11 +152,20 @@ rejects a smaller effective capacity before signing. See the
 `cid-protocol` so the CID lock binary stays byte-stable) provides
 `intention_process_type_id` / `intention_belongs_to_process` for **Sequencer
 routing** (ownership is Sequencer-only) and `Process.batch` / `Process.handle`
-wire framing (`BatchPlan`, `HandleRequest` via serde_molecule). Each Process
-exposes `new_context` / `batch` / `handle` / `assemble`. Handle judges
-**business compliance** after routing — it does not re-check ownership.
+wire framing (`BatchPlan`, `HandleRequest`, `IntentionList` via serde_molecule).
+Each Process exposes `new_context` / `batch` / `handle` / `assemble`. Handle
+judges **business compliance** after routing — it does not re-check ownership.
 Flow: new_context → batch → scan → handle → assemble. See
 [docs/ssri-backend-interface.md](docs/ssri-backend-interface.md).
+
+`Process.handle` / `Process.assemble` take their parameters as **argv slots**
+(hex-encoded, so Molecule bytes containing `0x00` round-trip): handle
+`argv[1]` = context, `argv[2]` = `IntentionList`; assemble `argv[1]` = context.
+Stdin is no longer used by the guest. `IntentionCell` carries
+`confirmation_block_number: u64` — the height that confirmed the Intention cell,
+used as first-order time when the payload's `order_time` is 0. The sequencer
+must feed it from indexer metadata, never a hardcoded zero, and must stop
+dropping lock-identical Intentions during discovery.
 
 ## Build and test
 
@@ -382,11 +403,19 @@ enforce branch protection.
 **CID lock binary guard (dual):** Filter / Sequencer work must not change the
 CID lock. Locally (and in the known deploy / agent environment), run
 `make check-cid-hash` against the absolute pin `CID_LOCK_SHA256`
-(`569f4446…8c3e`). GitHub Actions never uses that absolute pin — runners
+(`3b2981da…77a6`). GitHub Actions never uses that absolute pin — runners
 produce a different hash for the same source — and instead runs
 `make check-cid-unchanged` with the same toolchain against the PR base SHA (on
 `pull_request`) or `github.event.before` (on `push` to `main`). A missing or
 all-zero `before` SHA fails closed rather than skipping the guard.
+
+An intentional CID lock change (for example the state-cell timeout of §7.4) is
+approved by committing a non-empty `cid-lock-change-approved` file that does not
+exist in the base SHA. `check-cid-unchanged` then prints a warning with the
+file's contents and passes; without the marker it still fails closed, and a
+marker inherited from the base is refused, so every CID lock change carries its
+own reviewable approval. Remove the marker from `main` once an approved change
+has landed, otherwise the next intentional change cannot be approved.
 
 Tests include CKB/xUDT delegation without a User Lock input, Process pair
 presence/mismatch checks, a failing executable Process, authorized batch digest,
@@ -396,7 +425,8 @@ multi-user aggregate fee / third-party siphon / fee reuse / sponsor change /
 occupied floor / shaved+DigestOk co-bundle / MixedCidLock for foreign CID-shaped
 locks and cross-identity Data1/Data2 fee reuse / TimeoutBurn shaved rejection),
 non-issuer token collection/change/insufficient balance, missing output with
-xUDT input dependency, timeout boundaries 10799/10800/10801, partial user proceeds,
+xUDT input dependency, timeout boundaries around the state-cell-configured
+10800 (10799/10800/10801), partial user proceeds,
 and cross-Intention refund reuse. `tests/src/signed.rs` executes the real genesis
 secp256k1 script and real signatures for create/digest/refund/timeout, checks fee
 and change, and rejects missing funding signatures and post-signing output mutations. Digest

@@ -405,6 +405,119 @@ fn ssri_method_argv0(method_path: &str) -> String {
     hex::encode(id_bytes)
 }
 
+/// Invoke SSRI method with additional argv slots (hex-encoded payloads).
+///
+/// `argv[0]` = method id hex; `extra_argv[i]` is hex-encoded into `argv[1+i]`.
+/// Stdin is empty. Preserves Molecule bytes that contain `0x00` via hex.
+pub fn call_ssri_method_with_argv(
+    binary: &[u8],
+    method_path: &str,
+    extra_argv: &[&[u8]],
+) -> Result<Vec<u8>, ExecutorError> {
+    call_ssri_method_with_argv_and_host(binary, method_path, extra_argv, MockHost::new())
+}
+
+/// Like [`call_ssri_method_with_argv`] but feeds `legacy_stdin` to fd 0 for
+/// Process guests that still decode `HandleRequest` / context from stdin.
+pub fn call_ssri_method_with_argv_legacy_stdin(
+    binary: &[u8],
+    method_path: &str,
+    extra_argv: &[&[u8]],
+    legacy_stdin: &[u8],
+) -> Result<Vec<u8>, ExecutorError> {
+    call_ssri_method_with_argv_cycles_stdin(
+        binary,
+        method_path,
+        extra_argv,
+        legacy_stdin,
+        MockHost::new(),
+        MAX_CYCLES,
+    )
+}
+
+pub fn call_ssri_method_with_argv_and_host<H: HostQuery + Send + 'static>(
+    binary: &[u8],
+    method_path: &str,
+    extra_argv: &[&[u8]],
+    host: H,
+) -> Result<Vec<u8>, ExecutorError> {
+    call_ssri_method_with_argv_cycles(binary, method_path, extra_argv, host, MAX_CYCLES)
+}
+
+pub fn call_ssri_method_with_argv_cycles<H: HostQuery + Send + 'static>(
+    binary: &[u8],
+    method_path: &str,
+    extra_argv: &[&[u8]],
+    host: H,
+    max_cycles: u64,
+) -> Result<Vec<u8>, ExecutorError> {
+    // Default stdin = first argv payload (assemble context) for transitional guests.
+    let stdin = extra_argv.first().copied().unwrap_or(&[]).to_vec();
+    call_ssri_method_with_argv_cycles_stdin(
+        binary,
+        method_path,
+        extra_argv,
+        &stdin,
+        host,
+        max_cycles,
+    )
+}
+
+pub fn call_ssri_method_with_argv_cycles_stdin<H: HostQuery + Send + 'static>(
+    binary: &[u8],
+    method_path: &str,
+    extra_argv: &[&[u8]],
+    stdin: &[u8],
+    host: H,
+    max_cycles: u64,
+) -> Result<Vec<u8>, ExecutorError> {
+    let syscalls = SsriSyscalls::new(stdin.to_vec(), host);
+    let output_handle = syscalls.output.clone();
+    let exit_handle = syscalls.exit_code.clone();
+
+    let isa = ISA_IMC | ISA_A | ISA_B | ISA_MOP;
+    let core_machine =
+        DefaultCoreMachine::<u64, SparseMemory<u64>>::new(isa, SSRI_VM_VERSION as u32, max_cycles);
+
+    let mut machine = DefaultMachineBuilder::new(core_machine)
+        .instruction_cycle_func(Box::new(estimate_cycles))
+        .syscall(Box::new(syscalls))
+        .build();
+
+    let code = Bytes::from(binary.to_vec());
+    let method_id_hex = ssri_method_argv0(method_path);
+    let mut args = vec![Bytes::from(method_id_hex.as_bytes().to_vec())];
+    for payload in extra_argv {
+        let hex_str = hex::encode(payload);
+        args.push(Bytes::from(hex_str.into_bytes()));
+    }
+    machine
+        .load_program(&code, args.into_iter().map(Ok))
+        .map_err(|e| ExecutorError::VmError(format!("failed to load program: {:?}", e)))?;
+
+    let result = machine.run();
+    let final_code = if let Some(code) = exit_handle.lock().unwrap().as_ref() {
+        *code
+    } else {
+        machine.registers()[A0].to_i8()
+    };
+
+    match result {
+        Err(VmError::CyclesExceeded) => Err(ExecutorError::CyclesExceeded),
+        Ok(_) | Err(VmError::InvalidEcall(SYS_EXIT)) => {
+            if final_code != 0 {
+                if final_code >= CUSTOM_ERROR_START {
+                    return Err(ExecutorError::Incompatible(final_code));
+                }
+                return Err(ExecutorError::VmError(format!("exit code {}", final_code)));
+            }
+            let output = output_handle.lock().unwrap().clone();
+            Ok(output)
+        }
+        Err(e) => Err(ExecutorError::VmError(format!("VM error: {:?}", e))),
+    }
+}
+
 pub fn call_ssri_method(
     binary: &[u8],
     method_path: &str,

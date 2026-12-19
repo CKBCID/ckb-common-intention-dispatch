@@ -18,9 +18,10 @@ mod route;
 use alloc::vec::Vec;
 
 pub use filter::{
-    decode_batch_plan, decode_handle_request, decode_table, encode_batch_plan,
-    encode_handle_request, encode_table, BatchPlan, HandleRequest, IntentionCell, Order,
-    FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
+    decode_batch_plan, decode_handle_request, decode_intention_list, decode_table,
+    encode_batch_plan, encode_handle_request, encode_intention_list, encode_table, BatchPlan,
+    HandleRequest, IntentionCell, IntentionList, Order, FILTER_ACCEPTED,
+    FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
     FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
 };
 pub use route::{
@@ -28,10 +29,12 @@ pub use route::{
     IntentionRouteError,
 };
 
-/// Soft cap for `Process.handle` stdin (bytes). Exactly this size is accepted;
-/// anything larger is rejected by the guest reader. Not a protocol hard limit —
-/// size limits remain undecided in the codec draft; keep the prior 64 KiB
-/// approach without treating the number as protocol.
+/// Legacy soft cap for the **stdin** `Process.handle` transport (bytes). Exactly
+/// this size is accepted; anything larger is rejected by a guest stdin reader.
+/// The in-tree example Process is argv-only and never reads stdin, so this
+/// constant survives only for transitional callers
+/// (`ProcessExecutor::handle_bytes`) — it is not a protocol limit. argv sizing
+/// is the host's budget (executor `MAX_HOST_BUFFER`).
 pub const HANDLE_STDIN_MAX: usize = 64 * 1024;
 
 /// Why a capped read failed.

@@ -9,6 +9,10 @@ pub struct DraftCell {
     pub out_point: OutPoint,
     pub output: CellOutput,
     pub data: Vec<u8>,
+    /// Block height that confirmed this cell. `Process.handle` receives it per
+    /// Intention (grill 9.25); an orderbook order with `order_time == 0`
+    /// compares by this height. `0` for cells that are not Intentions.
+    pub confirmation_block_number: u64,
 }
 
 /// Build a molecule `Transaction` draft from input cells (outputs/deps empty).

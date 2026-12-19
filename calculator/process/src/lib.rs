@@ -186,6 +186,7 @@ pub struct IntentionCell {
     /// Verify authenticates Intention lock `code_hash`/`hash_type` against
     /// ProcessLockArgs. `None` is rejected (no silent `[0xC1; 32]` placeholder).
     pub lock: Option<Script>,
+    pub confirmation_block_number: u64,
 }
 
 /// Process state cell for full-tx assemble.
@@ -247,6 +248,7 @@ pub fn intention_to_wire_cell(intention: &IntentionCell) -> Result<WireIntention
         out_point: intention.out_point.as_slice().to_vec(),
         output: output.as_slice().to_vec(),
         data: intention.data.clone(),
+        confirmation_block_number: intention.confirmation_block_number,
     })
 }
 
@@ -871,6 +873,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: Some(intention_lock),
+            confirmation_block_number: 0,
         }];
         (process, intentions)
     }
@@ -1421,6 +1424,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: None,
+            confirmation_block_number: 0,
         }];
         match process_digest_ok(&rpc, intentions, bin_dir) {
             Err(CalculatorError::Other(msg)) => {
@@ -1709,6 +1713,7 @@ mod tests {
             data,
             type_script: type_script.map(|s| s.as_slice().to_vec()),
             lock: Some(lock),
+            confirmation_block_number: 0,
         }
     }
 
@@ -1893,6 +1898,7 @@ mod tests {
             data: vec![],
             type_script: None,
             lock: Some(lock.clone()),
+            confirmation_block_number: 0,
         };
 
         let cid_lock = CidScript {
@@ -1924,8 +1930,10 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_stdin_rejects_over_cap() {
-        use cid_intention_filter::{encode_handle_request, HandleRequest, HANDLE_STDIN_MAX};
+    fn test_handle_is_argv_only() {
+        use cid_intention_filter::{
+            decode_intention_list, encode_handle_request, encode_intention_list, HandleRequest,
+        };
         use cid_process_executor::ExecutorError;
 
         let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/release");
@@ -1935,33 +1943,36 @@ mod tests {
         }
         let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
         let ctx = executor.new_context().unwrap();
-        let req = HandleRequest {
-            context: ctx.clone(),
-            intentions: vec![WireIntentionCell {
-                out_point: vec![1],
-                output: vec![2],
-                data: vec![],
-            }],
-        };
-        let ok = encode_handle_request(&req).unwrap();
-        assert!(ok.len() < HANDLE_STDIN_MAX);
-        executor
-            .handle_bytes(&ok)
-            .expect("small handle must be accepted");
 
-        let over_req = HandleRequest {
-            context: ctx,
-            intentions: vec![WireIntentionCell {
-                out_point: vec![1],
-                output: vec![2],
-                data: vec![0xCD; HANDLE_STDIN_MAX],
-            }],
+        // Molecule bytes containing 0x00 must survive the hex argv transport,
+        // and the confirmation height must reach the guest unchanged.
+        let cell = WireIntentionCell {
+            out_point: vec![0, 1, 0],
+            output: vec![2],
+            data: vec![0x00, 0xAB, 0x00],
+            confirmation_block_number: 1_234,
         };
-        let over = encode_handle_request(&over_req).unwrap();
-        assert!(over.len() > HANDLE_STDIN_MAX);
+        let list = encode_intention_list(std::slice::from_ref(&cell)).unwrap();
+        assert!(list.contains(&0), "argv payload must carry zero bytes");
+        assert_eq!(decode_intention_list(&list).unwrap(), vec![cell.clone()]);
+
+        let ctx1 = executor
+            .handle_argv(&ctx, &list)
+            .expect("argv handle must be accepted");
+        assert_eq!(
+            ctx1, ctx,
+            "malformed packed cell is dropped, context unchanged"
+        );
+
+        // The guest no longer reads stdin: the legacy transport fails closed.
+        let legacy = encode_handle_request(&HandleRequest {
+            context: ctx,
+            intentions: vec![cell],
+        })
+        .unwrap();
         let err = executor
-            .handle_bytes(&over)
-            .expect_err("> HANDLE_STDIN_MAX must fail");
+            .handle_bytes(&legacy)
+            .expect_err("argv-only guest must reject stdin handle");
         assert!(
             matches!(
                 err,

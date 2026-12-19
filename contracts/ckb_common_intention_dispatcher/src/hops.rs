@@ -1,4 +1,3 @@
-use cid_protocol::TIMEOUT_BLOCKS;
 use ckb_cinnabar_verifier::{
     re_exports::ckb_std::{ckb_constants::Source, debug, high_level::load_cell_capacity},
     Result, Verification,
@@ -9,7 +8,8 @@ use crate::{
     error::CidError,
     utils::{
         fee_covers_digest_incompatible_shortfalls, intention_capacity, load_judge_block_number,
-        load_pack_block_number, refund_assets_match_exact, refund_assets_match_fee_window,
+        load_pack_block_number, load_process_timeout_from_cell_dep, refund_assets_match_exact,
+        refund_assets_match_fee_window,
     },
 };
 
@@ -64,9 +64,11 @@ impl Verification<Context> for TimeoutBurn {
         if !refund_assets_match_exact(refund, asset)? {
             return Err(CidError::RefundAssetMismatch.into());
         }
+        let args = ctx.args.as_ref().ok_or(CidError::ArgsInvalid)?;
+        let timeout_blocks = load_process_timeout_from_cell_dep(&args.process_type_hash)?;
         let pack = load_pack_block_number()?;
         let judge = load_judge_block_number()?;
-        if judge < pack || judge - pack < TIMEOUT_BLOCKS {
+        if judge < pack || judge - pack < timeout_blocks {
             return Err(CidError::TimeoutNotReached.into());
         }
         Ok(None)

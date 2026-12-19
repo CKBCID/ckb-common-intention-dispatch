@@ -7,8 +7,7 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_handle_request, encode_batch_plan, read_capped_from, BatchPlan, IntentionCell, Order,
-    FILTER_ACCEPTED, HANDLE_STDIN_MAX,
+    decode_intention_list, encode_batch_plan, BatchPlan, IntentionCell, Order, FILTER_ACCEPTED,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
@@ -74,19 +73,32 @@ pub fn batch_handler(
 
 /// SSRI handler for `Process.handle`.
 ///
-/// Stdin: molecule [`cid_intention_filter::HandleRequest`].
+/// argv[1]: opaque context bytes (hex); argv[2]: molecule
+/// [`cid_intention_filter::IntentionList`] (hex). Stdin is not read.
 /// Stdout: updated opaque context bytes.
 ///
 /// Classifies each Intention for business compliance and keeps accepted cells
 /// in context (up to `BATCH_MAX`). Does not use host queries.
 pub fn handle_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let raw = read_stdin_capped(HANDLE_STDIN_MAX)?;
-    let req = decode_handle_request(&raw).map_err(|_| ProcessError::ReadFailed)?;
-    let mut ctx = decode_context(&req.context)?;
-    for cell in &req.intentions {
+    let args = args.with_offset(1);
+    if args.len() < 2 {
+        return Err(ProcessError::ReadFailed);
+    }
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions_raw = args
+        .as_bytes(1)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions =
+        decode_intention_list(&intentions_raw).map_err(|_| ProcessError::ReadFailed)?;
+    let mut ctx = decode_context(&context_bytes)?;
+    for cell in &intentions {
         if ctx.intentions.len() as u32 >= BATCH_MAX {
             return Err(ProcessError::IncompatibleBatch);
         }
@@ -108,14 +120,19 @@ struct IntentionView {
 
 /// SSRI handler for `Process.assemble`.
 ///
-/// Stdin: opaque context bytes. Stdout: empty = skip this round; otherwise a
-/// complete molecule `Transaction`. Resolves Process state via host `get_cells`
-/// (TYPE_ID prefix search matched to Intention `process_type_hash`).
+/// argv[1]: opaque context bytes (hex). Stdout: empty = skip this round;
+/// otherwise a complete molecule `Transaction`. Resolves Process state via
+/// host `get_cells` (TYPE_ID prefix search matched to Intention
+/// `process_type_hash`).
 pub fn assemble_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let context_bytes = read_stdin_capped(HANDLE_STDIN_MAX)?;
+    let args = args.with_offset(1);
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
     let ctx = decode_context(&context_bytes)?;
     if ctx.intentions.is_empty() {
         return Ok(Vec::new());
@@ -347,13 +364,6 @@ fn occupied_capacity_shannons(output: &CellOutput, data_len: usize) -> u64 {
         bytes += 32 + 1 + type_script.args().raw_data().len();
     }
     bytes as u64 * SHANNONS_PER_BYTE
-}
-
-fn read_stdin_capped(max: usize) -> Result<Vec<u8>, ProcessError> {
-    read_capped_from(max, |dst| {
-        ckb_std::syscalls::read(0, dst).map_err(|_| cid_intention_filter::CappedReadError::Read)
-    })
-    .map_err(|_| ProcessError::ReadFailed)
 }
 
 fn beneficiary_lock(lock_args: Vec<u8>) -> Script {

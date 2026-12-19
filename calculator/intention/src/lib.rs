@@ -12,13 +12,14 @@ use ckb_cinnabar_calculator::{
     occupied_capacity_shannons,
     operation::{
         basic::{
-            AddHeaderDepByBlockNumber, AddHeaderDepByInputIndex, AddInputCellByAddress,
+            AddCellDep, AddHeaderDepByBlockNumber, AddHeaderDepByInputIndex, AddInputCellByAddress,
             AddInputCellByOutPoint, AddOutputCell,
         },
         udt::AddXudtCelldep,
         Log, Operation,
     },
     re_exports::ckb_types::{
+        core::DepType,
         packed::CellOutput,
         prelude::{Builder, Entity, Pack, Unpack},
     },
@@ -335,10 +336,14 @@ pub fn digest_incompatible<T: RPC>(
     capacity: u64,
     xudt: Option<(ScriptEx, u128)>,
 ) -> Instruction<T> {
-    refund_burn(intention, user_lock, capacity, xudt, None, false)
+    refund_burn(intention, user_lock, capacity, xudt, None, false, None)
 }
 
 /// Timeout reclaim: user lock in inputs + pack/judge headers + User Lock refund.
+///
+/// `process_state` is the Process state cell whose type script hash equals the
+/// Intention's `process_type_hash`. It is attached as a CellDep so CID lock can
+/// read `timeout_blocks` from its data (first serde_molecule field).
 pub fn timeout_burn<T: RPC>(
     intention: (Hash256, u32),
     user: Address,
@@ -346,6 +351,7 @@ pub fn timeout_burn<T: RPC>(
     capacity: u64,
     xudt: Option<(ScriptEx, u128)>,
     judge_block_number: u64,
+    process_state: (Hash256, u32),
 ) -> Instruction<T> {
     refund_burn(
         intention,
@@ -354,6 +360,7 @@ pub fn timeout_burn<T: RPC>(
         xudt,
         Some((user, judge_block_number)),
         true,
+        Some(process_state),
     )
 }
 
@@ -364,6 +371,7 @@ fn refund_burn<T: RPC>(
     xudt: Option<(ScriptEx, u128)>,
     timeout: Option<(Address, u64)>,
     add_pack_header: bool,
+    process_state: Option<(Hash256, u32)>,
 ) -> Instruction<T> {
     let mut ops: Vec<Box<dyn Operation<T>>> = vec![Box::new(AddInputCellByOutPoint {
         tx_hash: intention.0,
@@ -377,6 +385,15 @@ fn refund_burn<T: RPC>(
         }
         ops.push(Box::new(AddHeaderDepByBlockNumber {
             block_number: judge,
+        }));
+    }
+    if let Some((tx_hash, index)) = process_state {
+        ops.push(Box::new(AddCellDep {
+            name: format!("process-state-timeout-{index}"),
+            tx_hash,
+            index,
+            dep_type: DepType::Code.into(),
+            with_data: true,
         }));
     }
     let (type_script, data) = match xudt {

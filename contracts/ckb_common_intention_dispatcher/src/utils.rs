@@ -355,3 +355,51 @@ pub fn intention_capacity(asset: &IntentionAsset) -> u64 {
 pub fn parse_args(raw: &[u8]) -> Result<CidArgs> {
     CidArgs::decode(raw).map_err(|_| CidError::ArgsInvalid.into())
 }
+
+/// Read Process-configured timeout (blocks) from the matching state cell in CellDep.
+///
+/// Convention (grill 2026-12-17): Process state cell data is a serde_molecule
+/// table whose **first field** is `timeout_blocks: u64`. Identify the cell by
+/// type script hash == `process_type_hash`. Breaking change vs the old fixed
+/// `TIMEOUT_BLOCKS` constant.
+pub fn load_process_timeout_from_cell_dep(process_type_hash: &[u8; 32]) -> Result<u64> {
+    let mut i = 0;
+    loop {
+        match load_cell_type(i, Source::CellDep) {
+            Ok(Some(type_script)) => {
+                let hash: [u8; 32] = type_script.calc_script_hash().unpack();
+                if &hash == process_type_hash {
+                    let data = load_cell_data(i, Source::CellDep)?;
+                    return read_timeout_blocks_first_field(&data);
+                }
+                i += 1;
+            }
+            Ok(None) => {
+                i += 1;
+            }
+            Err(SysError::IndexOutOfBound) => break,
+            Err(_) => return Err(CidError::ProcessMismatch.into()),
+        }
+    }
+    Err(CidError::ProcessMismatch.into())
+}
+
+/// Decode `timeout_blocks: u64` as the first field of a serde_molecule table
+/// (`is_struct = false`).
+fn read_timeout_blocks_first_field(data: &[u8]) -> Result<u64> {
+    // Table header: total_size(4) + offset0(4) [+ more offsets…]
+    if data.len() < 12 {
+        return Err(CidError::ArgsInvalid.into());
+    }
+    let total = u32::from_le_bytes(data[0..4].try_into().unwrap()) as usize;
+    if total != data.len() {
+        return Err(CidError::ArgsInvalid.into());
+    }
+    let offset0 = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    if offset0 + 8 > data.len() {
+        return Err(CidError::ArgsInvalid.into());
+    }
+    Ok(u64::from_le_bytes(
+        data[offset0..offset0 + 8].try_into().unwrap(),
+    ))
+}

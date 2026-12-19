@@ -24,7 +24,7 @@ use ckb_cinnabar_calculator::{
     TransactionCalculator, TYPE_ID_CODE_HASH,
 };
 use ckb_common_intention_dispatcher_calculator::{
-    cid_lock, encode_cid_args, CidScript, Payload, XUDT_CODE_HASH,
+    cid_lock, encode_cid_args, CidScript, Payload, TIMEOUT_BLOCKS, XUDT_CODE_HASH,
 };
 
 pub use ckb_common_intention_dispatcher_calculator::CONTRACT_NAME;
@@ -177,11 +177,27 @@ pub fn seed_user_cell(rpc: &mut FakeRpcClient, capacity: u64) {
     rpc.insert_fake_cell(fake_outpoint(), cell, Some(header));
 }
 
+/// serde_molecule table with `timeout_blocks` as the first (and only) field.
+/// Matches the CID lock convention for Process state cell data.
+pub fn encode_process_timeout_data(timeout_blocks: u64) -> Vec<u8> {
+    // Manual molecule table: total_size(4) + offset0(4) + u64 LE
+    // offset0 = 8 (right after the two header words for a 1-field table)
+    let mut out = Vec::with_capacity(16);
+    out.extend_from_slice(&16u32.to_le_bytes()); // total size
+    out.extend_from_slice(&8u32.to_le_bytes()); // offset of field 0
+    out.extend_from_slice(&timeout_blocks.to_le_bytes());
+    out
+}
+
 pub fn seed_process_cell(rpc: &mut FakeRpcClient) -> OutPoint {
+    seed_process_cell_with_timeout(rpc, TIMEOUT_BLOCKS)
+}
+
+pub fn seed_process_cell_with_timeout(rpc: &mut FakeRpcClient, timeout_blocks: u64) -> OutPoint {
     let cell = CellOutputEx::new_from_scripts(
         process_lock_script(),
         Some(process_type_script()),
-        vec![],
+        encode_process_timeout_data(timeout_blocks),
         Some(CKB_CAPACITY),
     )
     .expect("process cell");

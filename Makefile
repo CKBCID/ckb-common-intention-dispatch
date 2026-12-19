@@ -44,7 +44,11 @@ test:
 # Actions must never use this absolute pin (GHA produces a different hash for
 # the same source) — CI always uses `check-cid-unchanged` against the PR base
 # or push `before` SHA instead.
-CID_LOCK_SHA256 := 569f44461fb1c135d1c5d8e258c3a06e1a93fa30e6c44d2bd12d7702bec18c3e
+#
+# Refreshed for the intentional state-cell timeout change (grill spec §7.4) on
+# the agent machine that rebuilt it: Homebrew clang 16.0.6, rustc 1.99.1,
+# arm64-apple-darwin. A different toolchain produces a different hash.
+CID_LOCK_SHA256 := 3b2981daa7c5bf6413a86ecba324778395991cb02afe81dace0afccfbac877a6
 
 check-cid-hash:
 	@test -f build/release/ckb_common_intention_dispatcher || { \
@@ -63,7 +67,14 @@ check-cid-hash:
 # the same CLANG / CARGO_ARGS. Usage:
 #   make build CLANG=clang-18 CARGO_ARGS=--locked
 #   make check-cid-unchanged BASE_SHA=<git-sha> CLANG=clang-18 CARGO_ARGS=--locked
+#
+# An intentional CID lock change is approved by committing a non-empty
+# CID_LOCK_CHANGE_MARKER file that does not exist in BASE_SHA: the guard then
+# prints a warning with the file's contents and passes. Without the marker it
+# still fails closed, and a marker inherited from BASE_SHA is refused, so every
+# CID lock change carries its own reviewable approval.
 BASE_SHA ?=
+CID_LOCK_CHANGE_MARKER := cid-lock-change-approved
 check-cid-unchanged:
 	@test -n "$(BASE_SHA)" || { echo "BASE_SHA is required"; exit 1; }
 	@test -f build/release/ckb_common_intention_dispatcher || { \
@@ -81,11 +92,22 @@ check-cid-unchanged:
 		CLANG="$(CLANG)" CARGO_ARGS="$(CARGO_ARGS)"; \
 	BASE=$$(sha256sum "$$WT/build/release/ckb_common_intention_dispatcher" | awk '{print $$1}'); \
 	echo "base ($(BASE_SHA)) CID sha256=$$BASE"; \
-	test "$$CURRENT" = "$$BASE" || { \
-		echo "CID lock binary changed vs $(BASE_SHA) — filter/Sequencer work must not alter it"; \
+	if [ "$$CURRENT" = "$$BASE" ]; then \
+		echo "CID lock binary unchanged vs $(BASE_SHA)"; \
+		exit 0; \
+	fi; \
+	echo "CID lock binary changed vs $(BASE_SHA) — filter/Sequencer work must not alter it"; \
+	if git cat-file -e "$(BASE_SHA):$(CID_LOCK_CHANGE_MARKER)" 2>/dev/null; then \
+		echo "REFUSED: $(CID_LOCK_CHANGE_MARKER) already exists in $(BASE_SHA) — an approval marker must be introduced by the PR that changes the CID lock"; \
 		exit 1; \
-	}; \
-	echo "CID lock binary unchanged vs $(BASE_SHA)"
+	fi; \
+	if [ ! -s "$(CID_LOCK_CHANGE_MARKER)" ]; then \
+		echo "REFUSED: commit a non-empty $(CID_LOCK_CHANGE_MARKER) on this branch to approve an intentional CID lock change"; \
+		exit 1; \
+	fi; \
+	echo "WARNING: intentional CID lock change approved by $(CID_LOCK_CHANGE_MARKER):"; \
+	sed 's/^/  /' "$(CID_LOCK_CHANGE_MARKER)"; \
+	echo "CID lock binary changed vs $(BASE_SHA) — approved by marker"
 
 prepare:
 	rustup target add riscv64imac-unknown-none-elf
