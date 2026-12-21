@@ -12,11 +12,12 @@
 //! | `get_header_by_number` | 2337 |
 //! | `get_block_hash` | 2347 |
 //! | `get_cells` | 2367 |
+//! | `get_transaction` | 2377 |
 //!
 //! `SearchKey` / `Pagination` / `LiveCell` encodings match ckb-ssri-std
 //! `indexer.rs` (`serde_molecule` tables).
 
-use ckb_types::packed::{CellOutput, Header, OutPoint};
+use ckb_types::packed::{CellOutput, Header, OutPoint, Transaction};
 use ckb_types::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -98,6 +99,17 @@ pub trait HostQuery {
         limit: u64,
         last_cursor: &[u8],
     ) -> Result<Vec<u8>, HostQueryError>;
+
+    /// 2377 - packed molecule `Transaction` bytes for `tx_hash` (32 bytes).
+    ///
+    /// Lets Process guests inspect the transaction that created a cell (e.g.
+    /// residual provenance). Returns `None` when the host does not know the
+    /// transaction (the guest sees `ItemMissing`). The default impl returns
+    /// `None` so existing hosts keep compiling.
+    fn get_transaction(&self, tx_hash: &[u8]) -> Option<Vec<u8>> {
+        let _ = tx_hash;
+        None
+    }
 }
 
 impl<T: HostQuery + ?Sized> HostQuery for &T {
@@ -118,6 +130,9 @@ impl<T: HostQuery + ?Sized> HostQuery for &T {
     }
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
+    }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Option<Vec<u8>> {
+        (**self).get_transaction(tx_hash)
     }
     fn get_cells(
         &self,
@@ -149,6 +164,9 @@ impl<T: HostQuery + ?Sized> HostQuery for Box<T> {
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
     }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Option<Vec<u8>> {
+        (**self).get_transaction(tx_hash)
+    }
     fn get_cells(
         &self,
         search_key: &[u8],
@@ -178,6 +196,9 @@ impl<T: HostQuery + ?Sized> HostQuery for std::sync::Arc<T> {
     }
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
+    }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Option<Vec<u8>> {
+        (**self).get_transaction(tx_hash)
     }
     fn get_cells(
         &self,
@@ -328,6 +349,8 @@ struct MockHostInner {
     headers_by_number: HashMap<u64, Vec<u8>>,
     /// block_hash → packed Header molecule bytes
     headers_by_hash: HashMap<[u8; 32], Vec<u8>>,
+    /// tx_hash -> packed Transaction molecule bytes
+    transactions: HashMap<[u8; 32], Vec<u8>>,
 }
 
 impl MockHost {
@@ -367,6 +390,19 @@ impl MockHost {
 
     pub fn insert_block_hash(&self, number: u64, hash: [u8; 32]) {
         self.inner.lock().unwrap().block_hashes.insert(number, hash);
+    }
+
+    /// Store a packed molecule `Transaction` under its transaction hash.
+    pub fn insert_transaction(&self, tx: Transaction) {
+        let hash = tx.calc_tx_hash();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(hash.as_slice());
+        self.insert_transaction_bytes(key, tx.as_slice().to_vec());
+    }
+
+    /// Store packed molecule `Transaction` bytes under an explicit hash.
+    pub fn insert_transaction_bytes(&self, tx_hash: [u8; 32], tx: Vec<u8>) {
+        self.inner.lock().unwrap().transactions.insert(tx_hash, tx);
     }
 
     /// Store a packed molecule `Header` under both its number and hash.
@@ -447,6 +483,11 @@ impl HostQuery for MockHost {
 
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         MockHost::get_block_hash(self, number)
+    }
+
+    fn get_transaction(&self, tx_hash: &[u8]) -> Option<Vec<u8>> {
+        let key: [u8; 32] = tx_hash.try_into().ok()?;
+        self.inner.lock().unwrap().transactions.get(&key).cloned()
     }
 
     fn get_cells(
@@ -764,6 +805,74 @@ mod tests {
         assert_eq!(by_hash, header.as_slice());
         assert!(HostQuery::get_header(&host, &[0u8; 32]).is_none());
         assert!(HostQuery::get_header(&host, &[0u8; 16]).is_none());
+    }
+
+    #[test]
+    fn get_transaction_ok_and_missing() {
+        use ckb_types::packed::{RawTransaction, Transaction};
+        let host = MockHost::new();
+        let tx = Transaction::new_builder()
+            .raw(
+                RawTransaction::new_builder()
+                    .outputs(vec![sample_output(0x33, &[0x01])].pack())
+                    .build(),
+            )
+            .build();
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(tx.calc_tx_hash().as_slice());
+        host.insert_transaction(tx.clone());
+        assert_eq!(
+            HostQuery::get_transaction(&host, &hash).as_deref(),
+            Some(tx.as_slice())
+        );
+        assert!(HostQuery::get_transaction(&host, &[0xEE; 32]).is_none());
+        // Wrong key length is treated as missing, not a panic.
+        assert!(HostQuery::get_transaction(&host, &[0xEE; 16]).is_none());
+
+        // Explicit-hash insertion (cross-version bridge).
+        host.insert_transaction_bytes([0x44; 32], tx.as_slice().to_vec());
+        assert_eq!(
+            HostQuery::get_transaction(&host, &[0x44; 32]).as_deref(),
+            Some(tx.as_slice())
+        );
+        // Forwarding wrappers reach the inner host.
+        let arc = std::sync::Arc::new(host.clone());
+        assert!(HostQuery::get_transaction(&arc, &hash).is_some());
+    }
+
+    #[test]
+    fn get_transaction_default_impl_is_none() {
+        struct Bare;
+        impl HostQuery for Bare {
+            fn find_cell_by_out_point(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn find_cell_data_by_out_point(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_live_cell(&self, _: &[u8], _: bool) -> Result<Vec<u8>, HostQueryError> {
+                Err(HostQueryError::InvalidArgs)
+            }
+            fn get_header(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_header_by_number(&self, _: u64) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_block_hash(&self, _: u64) -> Option<[u8; 32]> {
+                None
+            }
+            fn get_cells(
+                &self,
+                _: &[u8],
+                _: u64,
+                _: u64,
+                _: &[u8],
+            ) -> Result<Vec<u8>, HostQueryError> {
+                Err(HostQueryError::InvalidArgs)
+            }
+        }
+        assert!(HostQuery::get_transaction(&Bare, &[0u8; 32]).is_none());
     }
 
     #[test]

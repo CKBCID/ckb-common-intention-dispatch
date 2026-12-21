@@ -78,6 +78,40 @@ impl ProcessExecutor {
         vm::call_ssri_method_with_argv(&self.binary, "Process.handle", &[context, intentions])
     }
 
+    /// `Process.handle` with pre-encoded argv payloads, served by `host`.
+    ///
+    /// Unlike [`ProcessExecutor::handle_argv`] (empty [`MockHost`]), this lets
+    /// the guest issue host queries such as `get_transaction` (2377) while
+    /// selecting Intentions.
+    pub fn handle_argv_with_host<H: HostQuery + Send + 'static>(
+        &self,
+        context: &[u8],
+        intentions: &[u8],
+        host: H,
+    ) -> Result<Vec<u8>, ExecutorError> {
+        if self.binary.is_empty() {
+            return Err(ExecutorError::VmError("empty binary".into()));
+        }
+        vm::call_ssri_method_with_argv_and_host(
+            &self.binary,
+            "Process.handle",
+            &[context, intentions],
+            host,
+        )
+    }
+
+    /// `Process.handle` with a decoded request, served by `host` (see
+    /// [`ProcessExecutor::handle_argv_with_host`]).
+    pub fn handle_with_host<H: HostQuery + Send + 'static>(
+        &self,
+        request: &cid_intention_filter::HandleRequest,
+        host: H,
+    ) -> Result<Vec<u8>, ExecutorError> {
+        let intentions = cid_intention_filter::encode_intention_list(&request.intentions)
+            .map_err(|e| ExecutorError::InvalidResponse(format!("intentions: {:?}", e)))?;
+        self.handle_argv_with_host(request.context.as_slice(), intentions.as_slice(), host)
+    }
+
     /// Legacy stdin handle (kept for transitional callers). argv-only guests —
     /// including the in-tree example Process — reject it.
     pub fn handle_bytes(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {

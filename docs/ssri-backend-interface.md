@@ -197,6 +197,7 @@ same catalog through the `HostQuery` trait (`MockHost` implements all seven) in
 | `get_header_by_number` | 2337 | header by number (tip / deps) |
 | `get_block_hash` | 2347 | block hash by number (tip probe) |
 | `get_cells` | 2367 | indexer search with the requested order and cursor |
+| `get_transaction` | 2377 | CID extension: packed molecule `Transaction` for a 32-byte tx hash (`a2` = hash pointer, `a3` = 32), `syscall_load` convention like `get_header`; `ItemMissing` when unknown. Hosts that do not implement it return missing. |
 
 Host-query split for this interface: `new_context` / `batch` / `handle` use an
 empty MockHost (no chain queries); `assemble` receives a real host.

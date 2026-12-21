@@ -40,6 +40,8 @@ const SYS_GET_HEADER: u64 = 2327;
 const SYS_GET_HEADER_BY_NUMBER: u64 = 2337;
 const SYS_GET_BLOCK_HASH: u64 = 2347;
 const SYS_GET_CELLS: u64 = 2367;
+/// CID extension (not in ckb-ssri-std): packed molecule Transaction by tx hash.
+const SYS_GET_TRANSACTION: u64 = 2377;
 
 /// CKB syscall errno for syscall_load results.
 const ERRNO_OK: u64 = 0;
@@ -320,6 +322,21 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
                 }
                 let hash = machine.memory_mut().load_bytes(ptr, len)?.to_vec();
                 let data = self.host.get_header(&hash);
+                serve_load(machine, data.as_deref())?;
+                Ok(true)
+            }
+            // Same register layout as SYS_GET_HEADER: a2 = 32-byte hash ptr,
+            // a3 = hash length (must be 32); result uses the syscall_load
+            // convention (a0 = buf, a1 = *len).
+            SYS_GET_TRANSACTION => {
+                let ptr = machine.registers()[A2].to_u64();
+                let len = machine.registers()[A3].to_u64();
+                if len != 32 {
+                    machine.set_register(A0, Mac::REG::from_u64(ERRNO_INDEX_OUT_OF_BOUND));
+                    return Ok(true);
+                }
+                let hash = machine.memory_mut().load_bytes(ptr, len)?.to_vec();
+                let data = self.host.get_transaction(&hash);
                 serve_load(machine, data.as_deref())?;
                 Ok(true)
             }
