@@ -7,7 +7,10 @@ pub mod host_query;
 pub mod types;
 pub mod vm;
 
-pub use host_query::{HostCell, HostQuery, HostQueryError, MockHost, Pagination, SearchKey};
+pub use host_query::{
+    encode_transaction_query_result, HostCell, HostQuery, HostQueryError, MockHost, Pagination,
+    SearchKey, TransactionQueryResult,
+};
 pub use types::{
     build_draft_tx, AssembledTx, DraftCell, ExecutorError, PartialTx, CUSTOM_ERROR_START,
 };

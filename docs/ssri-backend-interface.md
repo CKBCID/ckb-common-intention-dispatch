@@ -185,7 +185,7 @@ CKB inputs.
 
 Process SDK wrappers live in `contracts/cid_process_example/src/host.rs` and
 call **ckb-ssri-std** native-injection syscalls. The offline executor exposes the
-same catalog through the `HostQuery` trait (`MockHost` implements all seven) in
+same catalog through the `HostQuery` trait (`MockHost` implements all eight) in
 `crates/cid-process-executor`.
 
 | Syscall | Number | Purpose |
@@ -197,10 +197,13 @@ same catalog through the `HostQuery` trait (`MockHost` implements all seven) in
 | `get_header_by_number` | 2337 | header by number (tip / deps) |
 | `get_block_hash` | 2347 | block hash by number (tip probe) |
 | `get_cells` | 2367 | indexer search with the requested order and cursor |
-| `get_transaction` | 2377 | CID extension: packed molecule `Transaction` for a 32-byte tx hash (`a2` = hash pointer, `a3` = 32), `syscall_load` convention like `get_header`; `ItemMissing` when unknown. Hosts that do not implement it return missing. |
+| `get_transaction` | 2377 | CID extension: serde_molecule `TransactionQueryResult` `{ block_number: u64, transaction: Vec<u8> }` for a 32-byte tx hash (`a2` = hash pointer, `a3` = 32), `syscall_load` convention like `get_header`. `transaction` is the packed molecule `Transaction`. Return errno: `0` success, `1` bad args, `2` item missing (unknown / not committed), `5` transient host/RPC failure (guest must abort the SSRI round, not treat as missing). Hosts that do not implement it return missing (`Ok(None)`). |
 
-Host-query split for this interface: `new_context` / `batch` / `handle` use an
-empty MockHost (no chain queries); `assemble` receives a real host.
+Host-query split for this interface: `new_context` / `batch` / the no-host
+`handle` helpers use an empty MockHost (no chain queries). Prefer
+`ProcessExecutor::handle_with_host` / `handle_argv_with_host` when the guest
+needs chain lookups (e.g. residual provenance via `get_transaction`);
+`assemble` always receives a real host.
 
 ### Calling convention (`syscall_load`)
 

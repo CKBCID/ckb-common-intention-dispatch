@@ -32,7 +32,7 @@ const SYS_CKB_READ: u64 = 2606;
 const SYS_INHERITED_FDS: u64 = 2607;
 const SYS_CLOSE: u64 = 2608;
 
-/// ckb-ssri-std host-query catalog (native injection) — full set of 7.
+/// ckb-ssri-std host-query catalog (native injection) + CID get_transaction.
 const SYS_FIND_CELL_BY_OUT_POINT: u64 = 2287;
 const SYS_FIND_CELL_DATA_BY_OUT_POINT: u64 = 2297;
 const SYS_GET_LIVE_CELL: u64 = 2317;
@@ -47,6 +47,8 @@ const SYS_GET_TRANSACTION: u64 = 2377;
 const ERRNO_OK: u64 = 0;
 const ERRNO_INDEX_OUT_OF_BOUND: u64 = 1;
 const ERRNO_ITEM_MISSING: u64 = 2;
+/// Transient host/RPC failure for `get_transaction` (`HostQueryError::Unavailable`).
+const ERRNO_FAILURE: u64 = 5;
 
 /// Pipe pair (read_fd, write_fd)
 #[derive(Clone, Debug)]
@@ -307,6 +309,9 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
                     Ok(bytes) => {
                         serve_load(machine, Some(&bytes))?;
                     }
+                    Err(HostQueryError::Unavailable) => {
+                        machine.set_register(A0, Mac::REG::from_u64(ERRNO_FAILURE));
+                    }
                     Err(HostQueryError::InvalidArgs | HostQueryError::Encoding) => {
                         machine.set_register(A0, Mac::REG::from_u64(ERRNO_INDEX_OUT_OF_BOUND));
                     }
@@ -327,7 +332,9 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
             }
             // Same register layout as SYS_GET_HEADER: a2 = 32-byte hash ptr,
             // a3 = hash length (must be 32); result uses the syscall_load
-            // convention (a0 = buf, a1 = *len).
+            // convention (a0 = buf, a1 = *len). Payload is a serde_molecule
+            // TransactionQueryResult (block_number + packed Transaction).
+            // Errno 5 = HostQueryError::Unavailable (transient RPC failure).
             SYS_GET_TRANSACTION => {
                 let ptr = machine.registers()[A2].to_u64();
                 let len = machine.registers()[A3].to_u64();
@@ -336,8 +343,17 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
                     return Ok(true);
                 }
                 let hash = machine.memory_mut().load_bytes(ptr, len)?.to_vec();
-                let data = self.host.get_transaction(&hash);
-                serve_load(machine, data.as_deref())?;
+                match self.host.get_transaction(&hash) {
+                    Ok(data) => {
+                        serve_load(machine, data.as_deref())?;
+                    }
+                    Err(HostQueryError::Unavailable) => {
+                        machine.set_register(A0, Mac::REG::from_u64(ERRNO_FAILURE));
+                    }
+                    Err(HostQueryError::InvalidArgs | HostQueryError::Encoding) => {
+                        machine.set_register(A0, Mac::REG::from_u64(ERRNO_INDEX_OUT_OF_BOUND));
+                    }
+                }
                 Ok(true)
             }
             SYS_GET_HEADER_BY_NUMBER => {
@@ -370,6 +386,9 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
                 };
                 match self.host.get_cells(&search_key, order, limit, &last_cursor) {
                     Ok(bytes) => serve_load(machine, Some(&bytes))?,
+                    Err(HostQueryError::Unavailable) => {
+                        machine.set_register(A0, Mac::REG::from_u64(ERRNO_FAILURE));
+                    }
                     Err(HostQueryError::InvalidArgs | HostQueryError::Encoding) => {
                         machine.set_register(A0, Mac::REG::from_u64(ERRNO_INDEX_OUT_OF_BOUND));
                     }
