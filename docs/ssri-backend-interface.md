@@ -214,8 +214,10 @@ Registers match ckb-ssri-std `native.rs`:
 - `a2`…`a6` = method-specific (out point pointer, search key, block number, …)  
 - `a7` = syscall number  
 
-Return in `a0`: `0` success, `1` index/args error, `2` item missing. If actual
-length exceeds capacity, guest retries with a larger buffer
+Return in `a0`: `0` success, `1` index/args error, `2` item missing,
+`5` transient host/RPC failure (currently used by `get_transaction` —
+guest must abort the SSRI round, not treat as missing). If actual length
+exceeds capacity, guest retries with a larger buffer
 (`SysError::LengthNotEnough`).
 
 ### Minimal Process SDK surface
