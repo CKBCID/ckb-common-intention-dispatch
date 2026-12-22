@@ -12,11 +12,12 @@
 //! | `get_header_by_number` | 2337 |
 //! | `get_block_hash` | 2347 |
 //! | `get_cells` | 2367 |
+//! | `get_transaction` | 2377 |
 //!
 //! `SearchKey` / `Pagination` / `LiveCell` encodings match ckb-ssri-std
 //! `indexer.rs` (`serde_molecule` tables).
 
-use ckb_types::packed::{CellOutput, Header, OutPoint};
+use ckb_types::packed::{CellOutput, Header, OutPoint, Transaction};
 use ckb_types::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -54,6 +55,9 @@ pub enum HostQueryError {
     InvalidArgs,
     /// Encoding failure → treated as invalid args for the offline VM.
     Encoding,
+    /// Transient host/RPC failure → syscall errno 5. Guests must abort the
+    /// SSRI round rather than treat the item as missing.
+    Unavailable,
 }
 
 /// Full host-query catalog (ckb-ssri-std native injection).
@@ -98,6 +102,22 @@ pub trait HostQuery {
         limit: u64,
         last_cursor: &[u8],
     ) -> Result<Vec<u8>, HostQueryError>;
+
+    /// 2377 — serde_molecule [`TransactionQueryResult`] for `tx_hash` (32 bytes).
+    ///
+    /// Lets Process guests inspect the transaction that created a cell (e.g.
+    /// residual provenance) and the block that committed it.
+    ///
+    /// - `Ok(None)` → guest sees `ItemMissing` (unknown / not committed)
+    /// - `Ok(Some(bytes))` → encoded [`TransactionQueryResult`]
+    /// - `Err(Unavailable)` → transient host/RPC failure; guest must abort
+    /// - `Err(InvalidArgs | Encoding)` → bad args / encode failure
+    ///
+    /// The default impl returns `Ok(None)` so existing hosts keep compiling.
+    fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
+        let _ = tx_hash;
+        Ok(None)
+    }
 }
 
 impl<T: HostQuery + ?Sized> HostQuery for &T {
@@ -118,6 +138,9 @@ impl<T: HostQuery + ?Sized> HostQuery for &T {
     }
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
+    }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
+        (**self).get_transaction(tx_hash)
     }
     fn get_cells(
         &self,
@@ -149,6 +172,9 @@ impl<T: HostQuery + ?Sized> HostQuery for Box<T> {
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
     }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
+        (**self).get_transaction(tx_hash)
+    }
     fn get_cells(
         &self,
         search_key: &[u8],
@@ -178,6 +204,9 @@ impl<T: HostQuery + ?Sized> HostQuery for std::sync::Arc<T> {
     }
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
+    }
+    fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
+        (**self).get_transaction(tx_hash)
     }
     fn get_cells(
         &self,
@@ -313,6 +342,34 @@ pub struct Pagination {
     pub last_cursor: Vec<u8>,
 }
 
+/// serde_molecule payload for SSRI `get_transaction` (syscall 2377).
+///
+/// Replaces the earlier raw packed-`Transaction` response so the guest also
+/// learns the committed block number (needed for residual `order_time`
+/// provenance). Decode with `serde_molecule::from_slice(..., false)`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TransactionQueryResult {
+    /// Block number that committed this transaction.
+    pub block_number: u64,
+    /// Packed molecule `Transaction` bytes.
+    pub transaction: Vec<u8>,
+}
+
+/// Encode a [`TransactionQueryResult`] for the host-query response buffer.
+pub fn encode_transaction_query_result(
+    block_number: u64,
+    transaction: &[u8],
+) -> Result<Vec<u8>, HostQueryError> {
+    serde_molecule::to_vec(
+        &TransactionQueryResult {
+            block_number,
+            transaction: transaction.to_vec(),
+        },
+        false,
+    )
+    .map_err(|_| HostQueryError::Encoding)
+}
+
 /// In-memory host the offline VM serves to the guest.
 #[derive(Clone, Default)]
 pub struct MockHost {
@@ -328,6 +385,15 @@ struct MockHostInner {
     headers_by_number: HashMap<u64, Vec<u8>>,
     /// block_hash → packed Header molecule bytes
     headers_by_hash: HashMap<[u8; 32], Vec<u8>>,
+    /// tx_hash -> (committed block number, packed Transaction molecule bytes)
+    transactions: HashMap<[u8; 32], StoredTransaction>,
+}
+
+/// One committed transaction MockHost can serve via `get_transaction`.
+#[derive(Clone, Debug)]
+struct StoredTransaction {
+    block_number: u64,
+    tx: Vec<u8>,
 }
 
 impl MockHost {
@@ -367,6 +433,38 @@ impl MockHost {
 
     pub fn insert_block_hash(&self, number: u64, hash: [u8; 32]) {
         self.inner.lock().unwrap().block_hashes.insert(number, hash);
+    }
+
+    /// Store a packed molecule `Transaction` under its hash at block 0.
+    pub fn insert_transaction(&self, tx: Transaction) {
+        self.insert_transaction_with_block(tx, 0);
+    }
+
+    /// Store a packed molecule `Transaction` under its hash at `block_number`.
+    pub fn insert_transaction_with_block(&self, tx: Transaction, block_number: u64) {
+        let hash = tx.calc_tx_hash();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(hash.as_slice());
+        self.insert_transaction_bytes_with_block(key, tx.as_slice().to_vec(), block_number);
+    }
+
+    /// Store packed molecule `Transaction` bytes under an explicit hash at block 0.
+    pub fn insert_transaction_bytes(&self, tx_hash: [u8; 32], tx: Vec<u8>) {
+        self.insert_transaction_bytes_with_block(tx_hash, tx, 0);
+    }
+
+    /// Store packed molecule `Transaction` bytes under an explicit hash.
+    pub fn insert_transaction_bytes_with_block(
+        &self,
+        tx_hash: [u8; 32],
+        tx: Vec<u8>,
+        block_number: u64,
+    ) {
+        self.inner
+            .lock()
+            .unwrap()
+            .transactions
+            .insert(tx_hash, StoredTransaction { block_number, tx });
     }
 
     /// Store a packed molecule `Header` under both its number and hash.
@@ -447,6 +545,16 @@ impl HostQuery for MockHost {
 
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         MockHost::get_block_hash(self, number)
+    }
+
+    fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
+        let Ok(key) = <[u8; 32]>::try_from(tx_hash) else {
+            return Ok(None);
+        };
+        let Some(stored) = self.inner.lock().unwrap().transactions.get(&key).cloned() else {
+            return Ok(None);
+        };
+        encode_transaction_query_result(stored.block_number, &stored.tx).map(Some)
     }
 
     fn get_cells(
@@ -764,6 +872,91 @@ mod tests {
         assert_eq!(by_hash, header.as_slice());
         assert!(HostQuery::get_header(&host, &[0u8; 32]).is_none());
         assert!(HostQuery::get_header(&host, &[0u8; 16]).is_none());
+    }
+
+    #[test]
+    fn get_transaction_ok_and_missing() {
+        use ckb_types::packed::{RawTransaction, Transaction};
+        let host = MockHost::new();
+        let tx = Transaction::new_builder()
+            .raw(
+                RawTransaction::new_builder()
+                    .outputs(vec![sample_output(0x33, &[0x01])].pack())
+                    .build(),
+            )
+            .build();
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(tx.calc_tx_hash().as_slice());
+        host.insert_transaction_with_block(tx.clone(), 42);
+        let encoded = HostQuery::get_transaction(&host, &hash)
+            .expect("ok")
+            .expect("present");
+        let decoded: TransactionQueryResult =
+            serde_molecule::from_slice(&encoded, false).expect("decode");
+        assert_eq!(decoded.block_number, 42);
+        assert_eq!(decoded.transaction, tx.as_slice());
+        assert_eq!(
+            HostQuery::get_transaction(&host, &[0xEE; 32]).expect("ok"),
+            None
+        );
+        // Wrong key length is treated as missing, not a panic.
+        assert_eq!(
+            HostQuery::get_transaction(&host, &[0xEE; 16]).expect("ok"),
+            None
+        );
+
+        // Explicit-hash insertion (cross-version bridge).
+        host.insert_transaction_bytes_with_block([0x44; 32], tx.as_slice().to_vec(), 7);
+        let encoded = HostQuery::get_transaction(&host, &[0x44; 32])
+            .expect("ok")
+            .expect("present");
+        let decoded: TransactionQueryResult =
+            serde_molecule::from_slice(&encoded, false).expect("decode");
+        assert_eq!(decoded.block_number, 7);
+        assert_eq!(decoded.transaction, tx.as_slice());
+        // Forwarding wrappers reach the inner host.
+        let arc = std::sync::Arc::new(host.clone());
+        assert!(HostQuery::get_transaction(&arc, &hash)
+            .expect("ok")
+            .is_some());
+    }
+
+    #[test]
+    fn get_transaction_default_impl_is_none() {
+        struct Bare;
+        impl HostQuery for Bare {
+            fn find_cell_by_out_point(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn find_cell_data_by_out_point(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_live_cell(&self, _: &[u8], _: bool) -> Result<Vec<u8>, HostQueryError> {
+                Err(HostQueryError::InvalidArgs)
+            }
+            fn get_header(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_header_by_number(&self, _: u64) -> Option<Vec<u8>> {
+                None
+            }
+            fn get_block_hash(&self, _: u64) -> Option<[u8; 32]> {
+                None
+            }
+            fn get_cells(
+                &self,
+                _: &[u8],
+                _: u64,
+                _: u64,
+                _: &[u8],
+            ) -> Result<Vec<u8>, HostQueryError> {
+                Err(HostQueryError::InvalidArgs)
+            }
+        }
+        assert_eq!(
+            HostQuery::get_transaction(&Bare, &[0u8; 32]).expect("ok"),
+            None
+        );
     }
 
     #[test]
