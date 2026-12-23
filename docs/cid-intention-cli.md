@@ -76,8 +76,8 @@ any valid JSON, including `1e400` or an object like `{"value": 1e400}`. Use
 `fee_shannons` and `funding.tx_hash` for the actual fee and input transaction
 hash.
 
-See the CID v0.1.4 asset and User Lock rules in the
-[README](../README.md#intention-creation-with-cid-v014).
+See [CID arguments and asset requirements](cid-verification.md#intention-arguments-and-assets)
+before signing.
 
 ```json
 {
@@ -232,6 +232,11 @@ transactions continue to use the generic send path, including other
 TYPE_ID mints with a secp256k1 `dep_group`.
 
 ## Usage
+
+Before broadcasting, check the fee against the signed transaction size and
+dry-run the transaction. The state created by `create-process` has empty data.
+[Timeout reclaim](cid-verification.md#refunds) requires a state with a
+decodable timeout.
 
 ```bash
 # Offline sign (never talks to a node)

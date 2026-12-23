@@ -1,51 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 340" width="1000" height="340" role="img" aria-labelledby="title desc">
-  <title id="title">CID contracts and off-chain clients</title>
-  <desc id="desc">A wallet creates an Intention locked by CID. Its process_type_hash identifies a Process state cell. The sequencer runs Process SSRI and submits a transaction that spends the Intention and recreates the Process state.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="630" viewBox="0 0 1160 630" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" fill="#103d31">
+  <title id="title">How a CID settlement works</title>
+  <desc id="desc">A wallet uses the Intention calculator to create an Intention on CKB. A Process calculator or backend uses Process SSRI to propose a settlement. The submitted transaction spends the Intention. CKB runs CID and Process verification on that transaction.</desc>
   <defs>
-    <marker id="orange" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-      <path d="M0 0 8 4 0 8Z" fill="#c4540b"/>
-    </marker>
-    <marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-      <path d="M0 0 8 4 0 8Z" fill="#263349"/>
-    </marker>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#257559"/></marker>
+    <marker id="bright" markerWidth="9" markerHeight="9" refX="7.7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#d6f99b"/></marker>
   </defs>
-  <rect width="1000" height="340" rx="12" fill="#fff"/>
-  <g fill="none" stroke-width="2" stroke-dasharray="8 6">
-    <rect x="18" y="18" width="350" height="304" rx="12" stroke="#2164b5"/>
-    <rect x="618" y="18" width="364" height="304" rx="12" stroke="#ac377d"/>
+  <rect width="1160" height="630" rx="20" fill="#f5f9f6"/>
+  <path fill="#074f37" d="M50 19 73 31 50 43 27 31ZM27 38l23 12 23-12v9L50 59 27 47Z"/>
+  <path fill="#92d934" d="M50 27 58 31 50 35 42 31Z"/>
+  <text x="88" y="52" font-size="33" font-weight="800" letter-spacing="-1">How a CID settlement works</text>
+  <text x="1134" y="49" font-size="18" font-weight="750" letter-spacing="2" text-anchor="end" fill="#2b7158">OFF CHAIN</text>
+  <path d="M26 76H1134" stroke="#c5d9d0" stroke-width="2"/>
+  <!-- A calculator builds a transaction. Its caller submits it. -->
+  <g stroke-width="1.6">
+    <rect x="26" y="99" width="318" height="171" rx="15" fill="#e5f8e3" stroke="#59b774"/>
+    <rect x="399" y="99" width="322" height="171" rx="15" fill="#e5f8e3" stroke="#59b774"/>
+    <rect x="847" y="99" width="287" height="171" rx="15" fill="#fff5d9" stroke="#d89b2c"/>
   </g>
-  <g fill="#f8fbff" stroke="#263349" stroke-width="1.8">
-    <rect x="40" y="74" width="306" height="82" rx="6"/>
-    <rect x="40" y="218" width="306" height="82" rx="6"/>
-    <rect x="640" y="74" width="320" height="82" rx="6" fill="#fff9fc"/>
-    <rect x="640" y="218" width="320" height="82" rx="6" fill="#fff9fc"/>
+  <g fill="none" stroke="#13704a" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="48" y="120" width="25" height="30" rx="4"/>
+    <path d="M54 127H67M54 134h1m5 0h1m5 0h1m-13 7h1m5 0h1m5 0h1"/>
+    <path d="M447 132a13 13 0 0 0-24-4m0-7v8h8m-8 9a13 13 0 0 0 24 4m0 7v-8h-8"/>
+    <path d="m877 127-8 8 8 8m13-16 8 8-8 8m-3-20-7 24" stroke="#8b5612"/>
   </g>
-  <g fill="none" stroke="#c4540b" stroke-width="2.5" marker-end="url(#orange)">
-    <path d="M347 98H637"/>
-    <path d="M347 240H392Q404 240 404 228V150Q404 138 416 138H637"/>
-    <path d="M347 278H637"/>
+  <g font-weight="740" font-size="24" letter-spacing="-.5">
+    <text x="86" y="144">Intention calculator</text>
+    <text x="461" y="144">SSRI caller</text>
+    <text x="911" y="144">Process SSRI</text>
   </g>
-  <path d="M690 157V215" stroke="#263349" stroke-width="2" marker-end="url(#ink)"/>
-  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#172438">
-    <g font-size="22" font-weight="bold">
-      <text x="193" y="54" fill="#175aa8">Off chain</text>
-      <text x="800" y="54" fill="#a02a70">On CKB</text>
-      <text x="193" y="109">Wallet or CLI</text>
-      <text x="193" y="253">Backend sequencer</text>
-      <text x="800" y="109">Intention cell</text>
-      <text x="800" y="253">Process state cell</text>
-    </g>
-    <g font-size="19" fill="#384862">
-      <text x="193" y="137">Signs the creation transaction</text>
-      <text x="193" y="281">Runs the Process via SSRI</text>
-      <text x="800" y="137">CID lock · CKB or xUDT</text>
-      <text x="800" y="281">Process lock · TYPE_ID</text>
-    </g>
-    <g fill="#ad4606" font-size="19" font-weight="bold">
-      <text x="493" y="84">Create</text>
-      <text x="510" y="166">Spend</text>
-      <text x="493" y="264">Spend and recreate</text>
-    </g>
-    <text x="715" y="193" text-anchor="start" font-family="monospace" font-size="18">process_type_hash</text>
+  <g font-size="21" fill="#234e40">
+    <text x="48" y="183">Build the output with</text>
+    <text x="48" y="213">the asset, Process ID</text>
+    <text x="48" y="243">and refund destination.</text>
+    <text x="421" y="183">The Process calculator</text>
+    <text x="421" y="213">or backend runs the</text>
+    <text x="421" y="243">contract in CKB-VM.</text>
+    <text x="869" y="183">Utility filters requests.</text>
+    <text x="869" y="213">Assemble builds a</text>
+    <text x="869" y="243">proposed transaction.</text>
   </g>
+  <g stroke="#257559" stroke-width="2.6" fill="none" marker-end="url(#arrow)">
+    <path d="M722 156H845"/>
+    <path d="M846 230H723"/>
+    <path d="M269 370V343Q269 332 280 332H457Q468 332 468 321V272"/>
+  </g>
+  <path d="M94 271V370M634 271V370" stroke="#257559" stroke-width="2.6" fill="none"/>
+  <g font-size="19" font-weight="680" text-anchor="middle">
+    <text x="784" y="144">Call</text>
+    <text x="784" y="218">Proposal</text>
+    <text x="368" y="318">Read live cells</text>
+  </g>
+  <g font-size="20" font-weight="680">
+    <text x="112" y="318">Wallet signs</text>
+    <text x="112" y="344">and submits</text>
+    <text x="653" y="318">Caller submits</text>
+    <text x="653" y="344">the settlement</text>
+  </g>
+  <!-- The proposal has no effect unless the on-chain checks pass. -->
+  <rect y="370" width="1160" height="260" rx="20" fill="#103d31"/>
+  <g fill="none" stroke="#d6f99b" stroke-width="2.6" marker-end="url(#bright)">
+    <path d="M94 370V424"/>
+    <path d="M634 370V424"/>
+    <path d="M344 499H398"/>
+  </g>
+  <path d="M269 426V370" fill="none" stroke="#d6f99b" stroke-width="2.6"/>
+  <text x="1133" y="406" fill="#d6f99b" font-size="18" font-weight="750" letter-spacing="2" text-anchor="end">ON CKB</text>
+  <rect x="26" y="426" width="318" height="147" rx="15" fill="#f5f9f6"/>
+  <g fill="#dcf3dd" stroke="#13704a" stroke-width="2.2" stroke-linejoin="round">
+    <path d="M48 456 62 449 76 456V472L62 479 48 472Z"/>
+    <path d="M48 456 62 463 76 456M62 463V479" fill="none"/>
+  </g>
+  <text x="88" y="473" font-size="24" font-weight="750">Intention cell</text>
+  <text x="48" y="513" font-size="21">Holds CKB or xUDT</text>
+  <text x="48" y="543" font-size="21">and the app’s terms.</text>
+  <rect x="399" y="426" width="735" height="147" rx="15" fill="#e5f8e3"/>
+  <path d="M765 449V550" stroke="#9ccfac" stroke-width="2"/>
+  <g font-weight="750" font-size="24">
+    <text x="422" y="473">CID Verify</text>
+    <text x="791" y="473">Process Verify</text>
+  </g>
+  <g font-size="21">
+    <text x="422" y="513">Check for the chosen state</text>
+    <text x="422" y="543">in inputs and outputs.</text>
+    <text x="791" y="513">Check the state transition</text>
+    <text x="791" y="543">and application outputs.</text>
+  </g>
+  <text x="580" y="610" text-anchor="middle" fill="#fff" font-size="21" font-weight="610">CKB commits the new state and all outputs together, or rejects the transaction.</text>
 </svg>

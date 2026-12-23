@@ -1,7 +1,8 @@
 # SSRI backend interface (Process assemble + host query)
 
-Authoritative contract between the off-chain SSRI host (backend) and
-`cid_process_example` after the Process-as-lock architecture.
+The [Process SSRI methods](../README.md#ssri) let an off-chain host run
+the bundled Process in CKB-VM. This guide covers the state the host
+must provide, the call sequence and the wire format.
 
 ## Process state cell
 
@@ -12,10 +13,10 @@ Authoritative contract between the off-chain SSRI host (backend) and
 | **identity** | Script hash of the TYPE_ID type script (= Intention `process_type_hash`) |
 | **data** | `serde_molecule` table whose **first field** is `timeout_blocks: u64` |
 
-CID only checks that this type hash appears in **both** inputs and outputs
-(`has_matching_process`). All app-layer rules run in the Process **lock**,
-including **TYPE_ID continuity** (Process lock input type hash == output type
-hash) and forbidding that Type ID on non-Process-lock outputs.
+For [settlement](cid-verification.md#settlement), CID checks that the
+chosen type hash appears in both inputs and outputs. Process Verify
+enforces the application rules, including `TYPE_ID` continuity and the
+restriction on reusing the same Type ID on unrelated outputs.
 
 **Timeout is Process-configured.** CID `timeout_burn` reads `timeout_blocks`
 from this state cell in **CellDep** (never Input/Output), located by type
@@ -66,28 +67,22 @@ repo’s example keeps host-merge + post-merge fee adjust.
 
 ## Sequencer flow (new_context → batch → handle → assemble)
 
-1. **Scan** live Intention cells (indexer / node).
-2. **Route** with the Process-independent helper
+1. Call `Process.new_context` for the initial opaque context.
+2. Read `Process.batch` for the scan limit (`max_intentions`), order and chunk size (`handle_size`).
+3. Scan live Intentions from the sequencer cursor according to the plan.
    [`intention_process_type_id`](../crates/cid-intention-filter/src/route.rs)
-   (crate `cid-intention-filter`, not linked into the CID lock): require CID
-   lock `hash_type = type` and `code_hash =` the Sequencer's CID code Type ID
-   script hash; extract `process_type_hash`. Group Intentions by that Process
-   Type ID. Non-Intentions / malformed cells get a typed
-   [`IntentionRouteError`]. **Ownership is solely the Sequencer's job.**
-3. **`Process.new_context`** — empty stdin; stdout is opaque initial context bytes.
-4. **`Process.batch`** — empty stdin; stdout is molecule [`BatchPlan`]
-   (`max_intentions`, `order` Asc/Desc, `handle_size`).
-5. **Scan** up to `max_intentions` Intentions in `order` from the sequencer cursor.
-6. **`Process.handle`** — feed context + Intention chunks of size `handle_size`
-   as argv slots (`argv[1]` context, `argv[2]` `IntentionList`, both hex).
-   Each call returns updated opaque context bytes. Business compliance only
-   (malformed cell/digest, unsupported asset/action, deposit below Process
-   minimum, …) — it does **not** re-check CID Type-ID ownership.
-7. **`Process.assemble`** — `argv[1]` (hex) is the final context bytes; empty
-   stdout = skip this round; otherwise a complete molecule `Transaction`.
+   checks the configured CID code Type ID and `hash_type = type`, then
+   extracts `process_type_hash`. Route each cell to that Process.
+4. Pass each chunk to `Process.handle` with the current context. Keep the
+   returned context for the next call. The Process checks business rules
+   here and relies on the host for routing.
+5. Call `Process.assemble` with the final context. Empty output skips this
+   round. Otherwise, finalize the proposed transaction as described above.
 
-Host wrappers: `cid_process_example_calculator::{process_new_context,
-process_batch_plan, process_handle}`.
+The [Process calculator](../calculator/process/src/lib.rs#L510-L564) already
+has the candidate cells. It checks the batch plan and the supplied state
+before creating a context. Its submit helpers report a skipped round as
+an error because the caller requested an assembled transaction.
 
 ## SSRI methods
 
