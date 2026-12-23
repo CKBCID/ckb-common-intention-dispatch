@@ -123,6 +123,11 @@ See the [SSRI interface](docs/ssri-backend-interface.md) for argument encoding,
 return values and host queries. The [integration test](tests/src/process_example.rs#L1508-L1598)
 traces a transaction from the calculator through SSRI to CKB-VM verification.
 
+### Process examples
+
+- [Payment](docs/process-example-usage.md) shows how the bundled Process checks a beneficiary payment.
+- [Spore Blind Box](https://github.com/CKBCID/cid-spore-blindbox#opening-a-spore-blind-box) shows a custom Process transferring a Spore and settling payment in one transaction (CID v0.1.4).
+
 ## Build and test
 
 Use stable Rust for the host crates. Contract builds need Make and Clang 16
@@ -148,4 +153,4 @@ use FakeRpc and the [bundled xUDT binary](tests/binaries/README.md).
 
 </details>
 
-[Build and deployment notes](docs/cid-verification.md#build-and-deployment) · [Process example](docs/process-example-usage.md) · [Intention CLI](docs/cid-intention-cli.md) · [Original design notes](https://app.notion.com/p/ckb-devrel/Common-Intention-Dispatch-3de9f5bf382080249b91d32ad72639d9)
+[Build and deployment notes](docs/cid-verification.md#build-and-deployment) · [Intention CLI](docs/cid-intention-cli.md) · [Original design notes](https://app.notion.com/p/ckb-devrel/Common-Intention-Dispatch-3de9f5bf382080249b91d32ad72639d9)
