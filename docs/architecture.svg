@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 340" width="1000" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">CID contracts and off-chain clients</title>
+  <desc id="desc">A wallet creates an Intention locked by CID. Its process_type_hash identifies a Process state cell. The sequencer runs Process SSRI and submits a transaction that spends the Intention and recreates the Process state.</desc>
+  <defs>
+    <marker id="orange" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#c4540b"/>
+    </marker>
+    <marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#263349"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="340" rx="12" fill="#fff"/>
+  <g fill="none" stroke-width="2" stroke-dasharray="8 6">
+    <rect x="18" y="18" width="350" height="304" rx="12" stroke="#2164b5"/>
+    <rect x="618" y="18" width="364" height="304" rx="12" stroke="#ac377d"/>
+  </g>
+  <g fill="#f8fbff" stroke="#263349" stroke-width="1.8">
+    <rect x="40" y="74" width="306" height="82" rx="6"/>
+    <rect x="40" y="218" width="306" height="82" rx="6"/>
+    <rect x="640" y="74" width="320" height="82" rx="6" fill="#fff9fc"/>
+    <rect x="640" y="218" width="320" height="82" rx="6" fill="#fff9fc"/>
+  </g>
+  <g fill="none" stroke="#c4540b" stroke-width="2.5" marker-end="url(#orange)">
+    <path d="M347 98H637"/>
+    <path d="M347 240H392Q404 240 404 228V150Q404 138 416 138H637"/>
+    <path d="M347 278H637"/>
+  </g>
+  <path d="M690 157V215" stroke="#263349" stroke-width="2" marker-end="url(#ink)"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#172438">
+    <g font-size="22" font-weight="bold">
+      <text x="193" y="54" fill="#175aa8">Off chain</text>
+      <text x="800" y="54" fill="#a02a70">On CKB</text>
+      <text x="193" y="109">Wallet or CLI</text>
+      <text x="193" y="253">Backend sequencer</text>
+      <text x="800" y="109">Intention cell</text>
+      <text x="800" y="253">Process state cell</text>
+    </g>
+    <g font-size="19" fill="#384862">
+      <text x="193" y="137">Signs the creation transaction</text>
+      <text x="193" y="281">Runs the Process via SSRI</text>
+      <text x="800" y="137">CID lock · CKB or xUDT</text>
+      <text x="800" y="281">Process lock · TYPE_ID</text>
+    </g>
+    <g fill="#ad4606" font-size="19" font-weight="bold">
+      <text x="493" y="84">Create</text>
+      <text x="510" y="166">Spend</text>
+      <text x="493" y="264">Spend and recreate</text>
+    </g>
+    <text x="715" y="193" text-anchor="start" font-family="monospace" font-size="18">process_type_hash</text>
+  </g>
+</svg>
