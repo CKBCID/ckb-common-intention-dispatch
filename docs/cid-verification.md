@@ -1,8 +1,8 @@
 # CID verification rules
 
-The [contract workflow](../README.md#how-cid-chooses-a-spend-path) shows how
-CID chooses between settlement, a keyless refund and a timeout reclaim.
-This reference covers the conditions that can make each path fail.
+The [cell diagram](../README.md#intention-cell-and-process-state-cell)
+shows how an Intention selects a Process instance. This reference explains
+when CID permits settlement, a keyless refund or a timeout reclaim.
 
 ## Intention arguments and assets
 
@@ -33,6 +33,8 @@ such as a [minimum deposit](process-example-usage.md#ckb-deposit-minimum-intenti
 input and zero outputs per complete CID script group. Two cells with identical
 scripts must settle in separate transactions. Cells with different scripts can
 settle together even if they name the same refund destination.
+
+![CID selects settlement for a matching Process pair. Otherwise, an input using the refund script requires a timeout reclaim. Without one, only a keyless refund can pass.](cid-spend.svg)
 
 ### Settlement
 

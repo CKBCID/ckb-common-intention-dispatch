@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1160" height="764" viewBox="0 0 1160 764"
+     role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" fill="#103d31">
+  <title id="title">Inside an Intention Cell and a Process State Cell on CKB</title>
+  <desc id="desc">Each cell has capacity, a lock script, an optional type script and data. The Intention names the Process, refund script and application payload in its CID lock arguments. Its process_type_hash equals the hash of the State Cell’s complete TYPE_ID script. The State Cell references the Process code and stores application state.</desc>
+  <defs>
+    <g id="cube" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M0 9 18 0 36 9 36 29 18 39 0 29Z" fill="currentColor" fill-opacity=".11"/>
+      <path d="M0 9 18 18 36 9M18 18V39M9 4.5 27 13.5" fill="none"/>
+    </g>
+    <!-- The same four fields appear in both cells. -->
+    <g id="fields">
+      <rect x="0" y="0" width="510" height="84" rx="11" fill="white"/>
+      <path d="M128 12V72 M255 12V72 M382 12V72" stroke="currentColor" stroke-opacity=".22" stroke-width="1.6"/>
+      <g stroke="currentColor" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="64" cy="19" rx="14" ry="5.5"/>
+        <path d="M50 19V35C50 43 78 43 78 35V19M50 27C50 35 78 35 78 27"/>
+        <rect x="179" y="24" width="24" height="17" rx="3"/>
+        <path d="M184 24V20a7 7 0 0 1 14 0V24M191 31V34"/>
+        <path d="M305 15H319L334 30 322 42 305 25Z"/>
+        <circle cx="312" cy="21" r="1.6"/>
+        <path d="M438 14H451L459 22V41H434V14ZM450 14V23H459M440 29H453M440 35H450"/>
+      </g>
+      <g font-size="21" font-weight="670" text-anchor="middle">
+        <text x="64" y="68">Capacity</text>
+        <text x="191" y="68">Lock</text>
+        <text x="319" y="68">Type</text>
+        <text x="446" y="68">Data</text>
+      </g>
+    </g>
+    <!-- Four independent leaders. The outer pair continues to the second row. -->
+    <g id="leaders" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linejoin="round">
+      <path d="M64 0V22Q64 34 52 34H23Q11 34 11 46V285Q11 297 23 297H36"/>
+      <path d="M191 0V42Q191 54 179 54H126Q114 54 114 66V80"/>
+      <path d="M319 0V42Q319 54 331 54H334Q346 54 346 66V80"/>
+      <path d="M446 0V22Q446 34 458 34H487Q499 34 499 46V285Q499 297 487 297H474"/>
+      <g fill="currentColor" stroke="none">
+        <circle cx="64" cy="0" r="5"/><circle cx="191" cy="0" r="5"/>
+        <circle cx="319" cy="0" r="5"/><circle cx="446" cy="0" r="5"/>
+      </g>
+      <g fill="#f5f9f6">
+        <circle cx="36" cy="297" r="4.5"/><circle cx="114" cy="80" r="4.5"/>
+        <circle cx="346" cy="80" r="4.5"/><circle cx="474" cy="297" r="4.5"/>
+      </g>
+    </g>
+  </defs>
+  <rect width="1160" height="764" rx="20" fill="#f5f9f6"/>
+  <path d="M580 26V611" stroke="#cdded5" stroke-width="2"/>
+  <g transform="translate(41 24)" color="#9a5b0c">
+    <rect x="-16" width="542" height="176" rx="17" fill="#fff2d1" stroke="#d89b2c" stroke-width="1.8"/>
+    <use xlink:href="#cube" x="10" y="19"/>
+    <text x="61" y="51" font-size="31" font-weight="770" letter-spacing="-.9">Intention Cell</text>
+    <text x="499" y="49" text-anchor="end" fill="currentColor" font-size="17" font-weight="720" letter-spacing="1.6">USER REQUEST</text>
+    <use xlink:href="#fields" y="74"/>
+    <use xlink:href="#leaders" y="158"/>
+  </g>
+  <g transform="translate(609 24)" color="#177350">
+    <rect x="-16" width="542" height="176" rx="17" fill="#dff5e1" stroke="#59b774" stroke-width="1.8"/>
+    <use xlink:href="#cube" x="10" y="19"/>
+    <text x="61" y="51" font-size="31" font-weight="770" letter-spacing="-.9">Process State Cell</text>
+    <text x="499" y="49" text-anchor="end" fill="currentColor" font-size="17" font-weight="720" letter-spacing="1.6">APP STATE</text>
+    <use xlink:href="#fields" y="74"/>
+    <use xlink:href="#leaders" y="158"/>
+  </g>
+
+  <g font-size="24" font-weight="740" letter-spacing="-.4">
+    <g fill="#884f09">
+      <text x="89" y="298">CID script</text>
+      <text x="316" y="298">Asset type</text>
+      <text x="89" y="487">CKB balance</text>
+      <text x="316" y="487">Token amount</text>
+    </g>
+    <g fill="#116846">
+      <text x="657" y="298">Process script</text>
+      <text x="884" y="298">Instance ID</text>
+      <text x="657" y="487">Fee reserve</text>
+      <text x="884" y="487">App data</text>
+    </g>
+  </g>
+  <g font-size="21" fill="#234e40">
+    <text x="89" y="332">Its args select the</text>
+    <text x="89" y="360">Process, name the</text>
+    <text x="89" y="388">refund script and</text>
+    <text x="89" y="416">carry the payload.</text>
+    <text x="316" y="332">The xUDT script</text>
+    <text x="316" y="360">identifies a token.</text>
+    <text x="316" y="388">Pure CKB has no</text>
+    <text x="316" y="416">type script.</text>
+    <text x="89" y="522">Holds the user’s</text>
+    <text x="89" y="550">CKB and covers</text>
+    <text x="89" y="578">cell storage.</text>
+    <text x="316" y="522">Empty for CKB.</text>
+    <text x="316" y="550">For xUDT, the first</text>
+    <text x="316" y="578">16 bytes hold the</text>
+    <text x="316" y="606">token amount.</text>
+    <text x="657" y="332">Checks payouts</text>
+    <text x="657" y="360">and state changes.</text>
+    <text x="657" y="388">Its args identify</text>
+    <text x="657" y="416">the CID code.</text>
+    <text x="884" y="332">TYPE_ID gives the</text>
+    <text x="884" y="360">Process a stable</text>
+    <text x="884" y="388">identity across</text>
+    <text x="884" y="416">state updates.</text>
+    <text x="657" y="522">Covers storage</text>
+    <text x="657" y="550">and pays the fee</text>
+    <text x="657" y="578">for settlement in</text>
+    <text x="657" y="606">this example.</text>
+    <text x="884" y="522">Empty by default.</text>
+    <text x="884" y="550">For timeouts, put</text>
+    <text x="884" y="578" font-family="Menlo, Consolas, monospace" font-size="20">timeout_blocks</text>
+    <text x="884" y="606">in the first field.</text>
+  </g>
+
+  <rect x="25" y="639" width="1110" height="102" rx="16" fill="#103d31"/>
+  <g text-anchor="middle" font-size="20" font-weight="600">
+    <text x="296" y="674" fill="#ffda82">Intention Cell · Lock arguments</text>
+    <text x="864" y="674" fill="#abefb8">Process State Cell · Type script</text>
+  </g>
+  <g text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="24" font-weight="640" fill="white">
+    <text x="296" y="714">process_type_hash</text>
+    <text x="864" y="714">hash(TYPE_ID script)</text>
+  </g>
+  <path d="M468 691H545M615 691H692" stroke="#639782" stroke-width="2"/>
+  <circle cx="580" cy="691" r="24" fill="#d6f99b"/>
+  <path d="M569 686H591M569 696H591" stroke="#103d31" stroke-width="4" stroke-linecap="round"/>
+</svg>
