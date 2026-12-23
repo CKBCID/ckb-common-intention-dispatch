@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="654" viewBox="0 0 1160 654" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif">
+<title id="title">CID code architecture</title>
+<desc id="desc">The Contract module groups the off-chain SSRI utilities and transaction assembly with on-chain Verify code. The Test module groups the reusable Rust crates and internal tests. External applications import the crates directly.</desc>
+<rect x="0" y="0" width="1160" height="654" rx="20" fill="#f5f9f6"/>
+<g transform="translate(26 19)"><path fill="#074f37" d="M24 0 47 12 24 24 1 12ZM1 19l23 12 23-12v9L24 40 1 28Z"/><path fill="#92d934" d="M24 8 32 12 24 16 16 12Z"/></g>
+<text x="88" y="53" font-size="34" font-weight="800" fill="#103d31" letter-spacing="-1.1">CID code architecture</text>
+<path d="M26 82H1134" stroke="#c5d9d0" stroke-width="1.5" fill="none"/>
+<!-- Contract and Test are two code groups, not sequential steps. -->
+<rect x="26" y="104" width="541" height="524" rx="18" fill="#103d31"/>
+<rect x="593" y="104" width="541" height="524" rx="18" fill="#103d31"/>
+<g transform="translate(49 125) scale(1.05)" color="#d6f99b" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="28" height="24" rx="3"/><path d="M11 12l-5 4 5 4m10-8 5 4-5 4M18 9l-4 14"/></g>
+<text x="99" y="152" font-size="29" font-weight="760" fill="#fff">Contract</text>
+<g transform="translate(616 125) scale(1.05)" color="#ffda82" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="26" height="26" rx="3"/><path d="M3 12h26M3 21h26M8 7.5h2M8 16.5h2M8 25.5h2"/></g>
+<text x="666" y="152" font-size="29" font-weight="760" fill="#fff">Test</text>
+<!-- Contract -->
+<rect x="44" y="176" width="505" height="272" rx="13" fill="#e5f8e3" stroke="#66b980" stroke-width="1.5"/>
+<text x="69" y="219" font-size="26" font-weight="760" fill="#103d31">SSRI</text>
+<rect x="398" y="193" width="128" height="32" rx="16" fill="#cdebcf"/>
+<text x="462" y="215" font-size="15.5" font-weight="750" fill="#17593e" text-anchor="middle" letter-spacing="0.9">OFF-CHAIN</text>
+<path d="M69 238H524" stroke="#add8b7" stroke-width="1.35" fill="none"/>
+<text x="69" y="272" font-size="21" font-weight="720" fill="#13704a">Utility</text>
+<text x="69" y="302" font-size="19" font-weight="590" fill="#103d31" font-family="Menlo, Consolas, monospace">new_context  →  batch  →  handle</text>
+<text x="69" y="330" font-size="19.8" font-weight="400" fill="#274f43">Plan a batch and select eligible Intentions.</text>
+<text x="69" y="370" font-size="21" font-weight="720" fill="#13704a">Assemble</text>
+<text x="69" y="401" font-size="19" font-weight="590" fill="#103d31" font-family="Menlo, Consolas, monospace">assemble(context)</text>
+<text x="69" y="429" font-size="19.8" font-weight="400" fill="#274f43">Build a transaction or skip the round.</text>
+<rect x="44" y="466" width="505" height="144" rx="13" fill="#e5f8e3" stroke="#66b980" stroke-width="1.5"/>
+<text x="69" y="510" font-size="26" font-weight="760" fill="#103d31">Verify</text>
+<rect x="398" y="483" width="128" height="32" rx="16" fill="#cdebcf"/>
+<text x="462" y="505" font-size="15.5" font-weight="750" fill="#17593e" text-anchor="middle" letter-spacing="0.9">ON-CHAIN</text>
+<text x="69" y="553" font-size="20" font-weight="400" fill="#274f43">CID checks the selected Process. The Process</text>
+<text x="69" y="582" font-size="20" font-weight="400" fill="#274f43">checks state, beneficiary outputs and fees.</text>
+<!-- Test includes the library API and its test coverage. -->
+<rect x="611" y="176" width="505" height="272" rx="13" fill="#fff5d9" stroke="#d89b2c" stroke-width="1.5"/>
+<text x="636" y="219" font-size="26" font-weight="760" fill="#103d31">Exported crates</text>
+<text x="1092" y="218" font-size="18.5" font-weight="660" fill="#8b5612" text-anchor="end">Rust API</text>
+<path d="M636 238H1092" stroke="#e5cca0" stroke-width="1.35" fill="none"/>
+<text x="638" y="270" font-size="17.7" font-weight="600" fill="#103d31" font-family="Menlo, Consolas, monospace">cid-protocol</text>
+<text x="1092" y="270" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">Protocol types</text>
+<text x="638" y="302" font-size="17.7" font-weight="600" fill="#103d31" font-family="Menlo, Consolas, monospace">cid-intention-filter</text>
+<text x="1092" y="302" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">Routing</text>
+<text x="638" y="334" font-size="17.7" font-weight="600" fill="#103d31" font-family="Menlo, Consolas, monospace">cid-process-executor</text>
+<text x="1092" y="334" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">SSRI execution</text>
+<text x="638" y="366" font-size="17.7" font-weight="600" fill="#103d31" font-family="Menlo, Consolas, monospace">cid-process-example-policy</text>
+<text x="1092" y="366" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">Example rules</text>
+<text x="638" y="398" font-size="19" font-weight="600" fill="#103d31">Intention calculator</text>
+<text x="1092" y="398" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">Intention recipes</text>
+<text x="638" y="430" font-size="19" font-weight="600" fill="#103d31">Process calculator</text>
+<text x="1092" y="430" font-size="18" font-weight="580" fill="#8b5612" text-anchor="end">Tx assembly</text>
+<rect x="611" y="466" width="505" height="144" rx="13" fill="#fff5d9" stroke="#d89b2c" stroke-width="1.5"/>
+<text x="636" y="510" font-size="26" font-weight="760" fill="#103d31">Internal tests</text>
+<text x="636" y="553" font-size="20" font-weight="400" fill="#274f43">FakeRpc supplies chain data. Tests use the</text>
+<text x="636" y="582" font-size="20" font-weight="400" fill="#274f43">crates to exercise SSRI and Verify in CKB-VM.</text>
+</svg>
