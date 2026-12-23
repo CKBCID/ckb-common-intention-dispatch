@@ -28,21 +28,13 @@ both SSRI and Verify code in the same binary.
   state. The [Process](contracts/cid_process_example/src/verify.rs) checks
   the state transition, payments and fees.
 
-The backend uses [ProcessExecutor](crates/cid-process-executor/src/lib.rs)
-at two stages. The scheduler calls `new_context` and `batch` to
-plan an indexer scan. Then a worker calls `handle` for each chunk and
+The [CID backend](https://github.com/CKBCID/ckb-cid-backend-server) uses
+[ProcessExecutor](crates/cid-process-executor/src/lib.rs) in two stages.
+The scheduler calls `new_context` and `batch` to plan an indexer scan.
+A worker then calls `handle` for each chunk and
 `assemble` to propose a transaction. Both worker calls can query CKB
 through the host. The backend checks and submits the proposal. See the
 [SSRI interface](docs/ssri-backend-interface.md) for arguments and return values.
-
-**How the scheduler and worker call the same Process** · 2 min 31 sec
-
-The SSRI chapter starts at **00:47**. Unmute for English narration.
-English and Chinese subtitles are visible throughout.
-
-https://github.com/user-attachments/assets/85edb17a-6357-4416-9649-a08259fb6172
-
-[Jump to the Spore example](#spore-blind-box)
 
 ### Test
 
@@ -54,8 +46,7 @@ the assembled transaction directly to Verify.
 #### Exported crates
 
 External applications import these workspace crates directly. For example,
-the [CID backend](https://github.com/CKBCID/ckb-cid-backend-server) uses
-the first four libraries to process live Intentions.
+the CID backend uses the first four libraries to process live Intentions.
 
 | Crate | Public API |
 | --- | --- |
@@ -105,15 +96,6 @@ script. Each beneficiary output preserves capacity, type and data.
 ![A wallet creates an Intention. The sequencer spends it together with the Process state cell and recreates that state.](docs/architecture.svg)
 
 </details>
-
-### Spore blind box
-
-This 64-second example shows how the buyer signs an Intention and the
-backend runs a Process to transfer a Spore to the recipient’s wallet.
-
-https://github.com/user-attachments/assets/1b117297-e48c-48ff-b523-8ae2fdef87f3
-
-[Example and SSRI compatibility](https://github.com/CKBCID/ckb-cid-backend-server/blob/main/docs/flow/README.md#the-spore-example)
 
 ## How CID chooses a spend path
 
