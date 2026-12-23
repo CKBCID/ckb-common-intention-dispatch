@@ -23,40 +23,16 @@ uses the chosen Process or satisfies the refund rules. On settlement, CKB
 also runs [Process Verify](contracts/cid_process_example/src/verify.rs) to
 check the state transition and enforce the application’s rules.
 
-Each Intention records the user’s choices in its [script arguments](protocol/src/lib.rs).
+### Intention Cell and Process State Cell
 
-| Field | What it determines |
-| --- | --- |
-| `process_type_hash` | Identifies a specific Process state cell by its type script hash. Several instances can share the same code. |
-| `user_lock` | Specifies the script that must receive a refund. |
-| `payload` | Encodes the application’s terms. CID leaves these bytes for the Process to interpret. |
+![Two CKB cells with callouts for capacity, lock, type and data. The Intention’s CID lock stores the hash of the State Cell’s TYPE_ID script to select a Process instance.](docs/cid-cells.svg)
 
-### How CID chooses a spend path
-
-CID validates the arguments and asset. For each distinct CID script, it
-requires **one input and zero outputs** with that exact script. A transaction
-can settle multiple Intentions with different scripts. The inputs and outputs
-determine which path CID checks for each Intention.
-
-![If the Process type hash appears in inputs and outputs, CID selects settlement. Otherwise an input using user_lock selects timeout reclaim. Without that input, only a keyless refund can pass.](docs/cid-spend.svg)
-
-**Settlement takes priority.** Spending and recreating the chosen state
-with the same type hash selects settlement, even if an output pays the user.
-A read-only dependency (`CellDep`) [does not count](tests/src/tests.rs#L195-L241).
-If Process Verify rejects the settlement, the transaction fails. CID cannot
-fall back to a refund.
-
-**Without a matching state pair**, CID checks for a refund to `user_lock`.
-Both paths preserve the xUDT type and amount.
-
-- **Keyless refund** applies when no input uses `user_lock`. Up to 0.01 CKB
-  per Intention can go toward the actual miner fee.
-- **Timeout reclaim** requires an input using `user_lock` and a full refund.
-  CID reads the timeout from the Process state supplied as a `CellDep` and
-  checks the elapsed blocks using the supplied headers.
-
-See the [verification rules](docs/cid-verification.md) and
-[branch implementations](contracts/ckb_common_intention_dispatcher/src/hops.rs).
+In this example, the two lock scripts point to the CID and Process contracts.
+The [Intention’s lock arguments](protocol/src/lib.rs#L118-L157) specify the
+Process instance (`process_type_hash`), refund script (`user_lock`) and request
+(`payload`). [Settlement](docs/cid-verification.md#settlement) consumes both cells
+and recreates the State Cell with the same
+[type script](calculator/process/src/lib.rs#L51-L68).
 
 ## Calculator
 
