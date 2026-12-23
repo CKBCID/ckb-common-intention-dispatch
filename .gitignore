@@ -1,3 +1,6 @@
 /target
 /build
 /deployment/txs
+
+# Publish videos as GitHub attachments.
+*.mp4
