@@ -1,257 +1,151 @@
 # Common Intention Dispatch (CID)
 
-CID lets users commit CKB or xUDT to an Intention and choose a Process
-to settle it later.
+**CID is a shared CKB contract that lets users authorize settlement before
+the final transaction is known.**
 
-## Code architecture
+A user commits CKB or xUDT to an **Intention** cell, chooses an application
+contract (a **Process**) to interpret the request, and specifies where a refund
+must go. A third party can then assemble the settlement while the user is offline.
 
-**Contract** contains the code that builds transactions off chain and
-verifies them on CKB. **Test** groups the integration tests and the Rust
-crates shared with external applications.
+A payment Process can check who gets paid. An exchange Process can enforce
+a limit price. Both can use the same CID contract to enforce the user’s
+choice of Process and protect the refund.
 
-![Contract contains SSRI with Utility and Assemble, plus Verify. Test contains exported Rust crates and internal tests.](docs/ckb-architecture.svg)
+[Contract](#contract) · [Calculator](#calculator) · [SSRI](#ssri) · [Build and test](#build-and-test)
 
-### Contract
+![An Intention calculator prepares a cell. A Process calculator or backend calls Process SSRI off chain. CKB checks the submitted transaction with both CID and Process Verify.](docs/architecture.svg)
 
-The [example Process](contracts/cid_process_example/src/main.rs) contains
-both SSRI and Verify code in the same binary.
+## Contract
 
-- **[SSRI](contracts/cid_process_example/src/ssri.rs)** runs off chain.
-  - **Utility** prepares the assembly context. `Process.new_context` starts
-    a round, `Process.batch` sets scan order and batch limits, and
-    `Process.handle` selects eligible Intentions.
-  - **Assemble** uses [host queries](contracts/cid_process_example/src/host.rs)
-    to read live cells through the caller. `Process.assemble` returns a
-    proposed transaction or an empty result if nothing qualifies.
-- **Verify** runs on CKB. For a settlement, [CID](contracts/ckb_common_intention_dispatcher/src/root.rs)
-  checks that the transaction consumes and recreates the chosen Process
-  state. The [Process](contracts/cid_process_example/src/verify.rs) checks
-  the state transition, payments and fees.
+The [CID contract](contracts/ckb_common_intention_dispatcher/src/root.rs)
+runs when a transaction spends an Intention. It checks whether the transaction
+uses the chosen Process or satisfies the refund rules. On settlement, CKB
+also runs [Process Verify](contracts/cid_process_example/src/verify.rs) to
+check the state transition and enforce the application’s rules.
 
-The [CID backend](https://github.com/CKBCID/ckb-cid-backend-server) uses
-[ProcessExecutor](crates/cid-process-executor/src/lib.rs) in two stages.
-The scheduler calls `new_context` and `batch` to plan an indexer scan.
-A worker then calls `handle` for each chunk and
-`assemble` to propose a transaction. Both worker calls can query CKB
-through the host. The backend checks and submits the proposal. See the
-[SSRI interface](docs/ssri-backend-interface.md) for arguments and return values.
+Each Intention records the user’s choices in its [script arguments](protocol/src/lib.rs).
 
-### Test
-
-The [integration tests](tests/src/) use FakeRpc to supply chain data and
-CKB-VM to run the contract code. The [xUDT settlement test](tests/src/process_example.rs#L1509-L1598)
-runs SSRI, checks the beneficiary’s token type and amount, then passes
-the assembled transaction directly to Verify.
-
-#### Exported crates
-
-External applications import these workspace crates directly. For example,
-the CID backend uses the first four libraries to process live Intentions.
-
-| Crate | Public API |
+| Field | What it determines |
 | --- | --- |
-| [`cid-protocol`](protocol/src/lib.rs) | Encode and decode Intention arguments with `CidArgs` and `Payload`. |
-| [`cid-intention-filter`](crates/cid-intention-filter/src/lib.rs) | Route Intentions to a Process and encode `BatchPlan` and `HandleRequest`. |
-| [`cid-process-executor`](crates/cid-process-executor/src/lib.rs) | Call SSRI through `ProcessExecutor` with `MockHost` or a custom `HostQuery`. |
-| [`cid-process-example-policy`](crates/cid-process-example-policy/src/lib.rs) | Reuse the example’s deposit, asset and fee rules. |
-| [Intention calculator](calculator/intention/src/lib.rs) | Build unsigned instructions for creating, settling and refunding Intentions. |
-| [Process calculator](calculator/process/src/lib.rs) | Create Process state and assemble settlements with code dependencies and fees. |
+| `process_type_hash` | Identifies a specific Process state cell by its type script hash. Several instances can share the same code. |
+| `user_lock` | Specifies the script that must receive a refund. |
+| `payload` | Encodes the application’s terms. CID leaves these bytes for the Process to interpret. |
 
-## Process example
+### How CID chooses a spend path
 
-Alice wants to pay Bob **600 CKB**. She signs a transaction that creates
-an Intention. Its `user_lock` points back to Alice for refunds and its
-`payload` encodes Bob’s payment lock. The sequencer can settle the payment
-while Alice is offline.
+CID validates the arguments and asset. For each distinct CID script, it
+requires **one input and zero outputs** with that exact script. A transaction
+can settle multiple Intentions with different scripts. The inputs and outputs
+determine which path CID checks for each Intention.
 
-```text
-Inputs                            Outputs
-Process state (500 CKB)           Process state (500 CKB − fee, same TYPE_ID)
-Alice’s Intention (600 CKB)       Bob’s cell (600 CKB)
-```
+![If the Process type hash appears in inputs and outputs, CID selects settlement. Otherwise an input using user_lock selects timeout reclaim. Without that input, only a keyless refund can pass.](docs/cid-spend.svg)
 
-The sequencer uses SSRI to assemble the payment, adds code dependencies
-and confirmation headers, adjusts the fee and submits the transaction.
-CKB then runs two checks for this example.
+**Settlement takes priority.** Spending and recreating the chosen state
+with the same type hash selects settlement, even if an output pays the user.
+A read-only dependency (`CellDep`) [does not count](tests/src/tests.rs#L195-L241).
+If Process Verify rejects the settlement, the transaction fails. CID cannot
+fall back to a refund.
 
-- The [CID verification code](contracts/ckb_common_intention_dispatcher/src/root.rs)
-  validates the asset and checks that the chosen Process state appears in
-  both inputs and outputs.
-- The [Process verification code](contracts/cid_process_example/src/verify.rs) checks
-  that the state keeps its lock and `TYPE_ID`, Bob receives all 600 CKB
-  and the state pays only the permitted fee.
+**Without a matching state pair**, CID checks for a refund to `user_lock`.
+Both paths preserve the xUDT type and amount.
 
-The Intention’s `process_type_hash` identifies the state cell by its
-`TYPE_ID` script hash. The state lock references the code cell by its
-type script hash. Settlement spends and recreates the state cell and
-references the executable as a `CellDep`.
+- **Keyless refund** applies when no input uses `user_lock`. Up to 0.01 CKB
+  per Intention can go toward the actual miner fee.
+- **Timeout reclaim** requires an input using `user_lock` and a full refund.
+  CID reads the timeout from the Process state supplied as a `CellDep` and
+  checks the elapsed blocks using the supplied headers.
 
-<details>
-<summary>View the wallet, sequencer and cell interactions for this example</summary>
+See the [verification rules](docs/cid-verification.md) and
+[branch implementations](contracts/ckb_common_intention_dispatcher/src/hops.rs).
 
-The example requests up to four Intentions in ascending order. It settles
-one to four per transaction, selecting at most one per complete CID lock
-script. Each beneficiary output preserves capacity, type and data.
+## Calculator
 
-![A wallet creates an Intention. The sequencer spends it together with the Process state cell and recreates that state.](docs/architecture.svg)
+The Rust calculators build transactions off chain. Use the **Intention
+calculator** to compose individual inputs and outputs, or the **Process
+calculator** to have the Process propose a settlement through SSRI.
+The caller handles any required signatures and submits the transaction.
 
-</details>
+### Intention calculator
 
-## How CID chooses a spend path
+[`calculator/intention`](calculator/intention/src/lib.rs) returns unsigned
+instructions that a caller applies to a transaction skeleton.
 
-Each group of cells with the same complete CID lock script must have exactly
-one input and zero outputs. Once the arguments and asset pass validation,
-CID checks for a **Process pair** — the committed type hash on both an input
-and an output. The transaction must satisfy every rule of the selected path.
-
-```mermaid
-flowchart LR
-    Pair{"Process pair?"}
-    Pair -->|Yes| Execute["digest_ok"]
-    Pair -->|No| User{"User Lock input?"}
-    User -->|No| Refund["digest_incompatible"]
-    User -->|Yes| Timeout["timeout_burn"]
-```
-
-| Path | What the transaction must do |
+| Operation | What the instruction builds |
 | --- | --- |
-| `digest_ok` | Spend and recreate the matching Process state. The Process lock enforces the application rules. This path takes precedence even if an output pays the User Lock. |
-| `digest_incompatible` | Refund the embedded User Lock without spending a User Lock input. A bounded reduction in CKB capacity can cover the miner fee. |
-| `timeout_burn` | Spend a User Lock input, prove the timeout with block headers and refund the full capacity. Other inputs pay the fee. |
+| `create_intention` | Validates the arguments and asset and adds the Intention output. Creation alone does not run CID Verify. |
+| `digest_ok` | Consumes the Intention and the Process state, then recreates the state. The caller supplies application outputs, Process dependencies and witnesses. |
+| `digest_incompatible` | Builds a refund from the supplied script and amounts. CID checks them against the Intention. |
+| `timeout_burn` | Adds the user input, state dependency and headers. Supply the refund script and full amounts. |
 
-Both refund paths check the **first** output to the User Lock and preserve
-the xUDT type hash and amount. A refund fails if any other input has
-decodable CID arguments for the same User Lock. Different CID lock groups
-for the same user can still settle together through `digest_ok`.
+### Process calculator
 
-**Timeout support depends on the Process state.** Attach the matching state
-cell as a `CellDep` for `timeout_burn`. Its data must be a Molecule table
-whose first field is `timeout_blocks: u64`. The highest supplied header must
-be at least that many blocks after the Intention’s confirmation block. There
-is no fixed fallback. The [example state builder](tools/cid-intention-cli/src/process_build.rs)
-creates empty data, so a state created with `create-process` cannot support
-this reclaim path while its data stays empty.
+[`calculator/process`](calculator/process/src/lib.rs) creates a `TYPE_ID`
+state cell with `create_process_state` or `create_process_state_by_outpoint`.
+Both helpers leave the data empty. [Timeout reclaim](docs/cid-verification.md#refunds)
+is unavailable until the state contains a timeout.
 
-<details>
-<summary>Fee limits for keyless refunds</summary>
+For settlement, supply routed Intentions, the live state and code dependencies.
 
-Each `digest_incompatible` refund can contribute at most `MAX_REFUND_FEE`
-(1,000,000 shannons, or 0.01 CKB). Its capacity must stay between occupied
-capacity and the original Intention capacity. The actual transaction fee
-must cover the **sum** of all refund shortfalls.
+- `process_digest_ok_with_extras` uses the supplied cells to populate a local `MockHost`.
+- `process_digest_ok_with_host` lets the caller supply a `HostQuery` implementation for assembly, including one backed by RPC.
 
-- Keep reduced refunds separate from `digest_ok`. Exact refunds can share a
-  transaction with settlement if all other checks pass.
-- All inputs with decodable CID arguments must use the same `code_hash` and
-  `hash_type` for a `digest_incompatible` transaction, even for exact refunds.
-- Use a different lock for a fee sponsor. A User Lock input selects
-  `timeout_burn` when the Process pair is absent.
+Both [run the Process through SSRI](calculator/process/src/lib.rs#L510-L564),
+merge code dependencies and adjust the fee for the final transaction size.
+They return a transaction skeleton, the packed `AssembledTx` and an empty
+list of further instructions. The older `process_digest_ok` helper lacks a
+live state and always returns an error.
 
-See the [refund checks](contracts/ckb_common_intention_dispatcher/src/utils.rs)
-and [transaction tests](tests/src/tests.rs).
+## SSRI
 
-</details>
+**Script-Sourced Rich Information (SSRI)** lets the Process provide its
+own selection and assembly logic to off-chain callers. The
+[CID backend](https://github.com/CKBCID/ckb-cid-backend-server) and the
+Process calculator use [`ProcessExecutor`](crates/cid-process-executor/src/lib.rs)
+to call [SSRI methods](contracts/cid_process_example/src/ssri.rs) in CKB-VM.
+The [same Process binary](contracts/cid_process_example/src/main.rs) runs
+Verify on CKB. A proposal must pass verification regardless of who built it.
 
-<a id="intention-creation-with-cid-v014"></a>
-
-## Creating an Intention
-
-The [protocol crate](protocol/src/lib.rs) encodes the CID lock arguments as
-`process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })`.
-The User Lock is the refund destination. It accepts `data`, `type` or
-`data1`. The example interprets the payload as the beneficiary’s lock.
-
-Validate the asset **before signing**. An output-only lock does not run at
-creation, so an invalid asset can make every spend path fail.
-
-| Asset | Type and data | Capacity |
+| Phase | Process method | What the host receives |
 | --- | --- | --- |
-| CKB | No type script and empty data | At least one shannon above occupied capacity. The example’s 600 CKB minimum is an additional Process rule. |
-| xUDT | Official xUDT data hash with `hash_type=data1`. The first 16 bytes encode a nonzero little-endian `u128`. | May equal occupied capacity. |
+| Utility | `new_context` | A fresh, opaque context for this round. |
+| Utility | `batch` | A scan limit, scan order and maximum chunk size. |
+| Utility | `handle` | An updated context after the Process evaluates one chunk of routed Intentions. |
+| Assemble | `assemble` | A packed transaction proposal, or no transaction for this round. |
 
-### Intention CLI
+The host [routes cells by Process](crates/cid-intention-filter/src/route.rs)
+before `handle` and passes each updated context to the next call.
+During `assemble` the Process can [query the host](contracts/cid_process_example/src/host.rs)
+for live state. The context lasts one round. Only a committed transaction
+changes on-chain state. An empty result leaves the Intentions live and
+triggers no refund.
 
-The [CLI guide](docs/cid-intention-cli.md) gives the request formats for
-CKB-only Intentions and Process states. Both creation commands sign offline
-using `CID_INTENTION_PRIVKEY` from the environment. The separate `send`
-command accepts a signed transaction and checks the testnet genesis hash.
-
-```bash
-cargo run --locked -p cid-intention-cli -- --help
-cargo run --locked -p cid-intention-cli -- create --request req.json --output tx.json
-```
-
-Use the live CID code cell’s `type_script` in `cid_lock_dep`. The CLI
-references the code by Type ID and enforces the example’s deposit minimum
-by default. Check the [timeout requirements](#how-cid-chooses-a-spend-path)
-before using `create-process`.
-
-### Rust calculators
-
-- [Intention recipes](calculator/intention/src/lib.rs) return unsigned
-  instructions for creation, settlement and refunds. `create_intention`
-  collects existing 16-byte xUDT cells by exact type script and returns
-  token change to the payer. Balance CKB separately.
-- [Process assembly](calculator/process/src/lib.rs) requires a live Process
-  state and code dependencies. Use `process_digest_ok_with_extras` with
-  local cells or `process_digest_ok_with_host` for RPC-backed queries.
-  The old `process_digest_ok` helper lacks the state and returns an error.
-
-Finalize outputs, dependencies, fees and change before signing any required
-input groups. Check the actual fee against the signed size and dry-run the
-transaction before broadcast. See the [signed tests](tests/src/signed.rs)
-and [Process tests](tests/src/process_example.rs) for working examples.
+See the [SSRI interface](docs/ssri-backend-interface.md) for argument encoding,
+return values and host queries. The [integration test](tests/src/process_example.rs#L1508-L1598)
+traces a transaction from the calculator through SSRI to CKB-VM verification.
 
 ## Build and test
 
-Use stable Rust. Host builds that link OpenSSL need its development headers
-and `pkg-config`. Contract builds need Make and Clang 16 or newer. CI uses
-Clang 18.
+Use stable Rust for the host crates. Contract builds need Make and Clang 16
+or newer. CI uses Clang 18.
 
-```bash
-# Host libraries, calculators, policy, routing and executor
-cargo check --locked
-cargo build --locked
+```sh
 cargo test --locked
-
-# RISC-V contracts, then FakeRpc and CKB-VM integration tests
 make prepare
 make build CARGO_ARGS=--locked
 make test CARGO_ARGS=--locked
 ```
 
-`make build` replaces `build/release/`. To keep existing artifacts and
-rebuild both contracts, use [`scripts/build-all-contracts.sh`](scripts/build-all-contracts.sh).
-The tests use the bundled [xUDT binary](tests/binaries/README.md) and a
-test-only Process fixture. The CLI and [Cinnabar deploy runner](runner/)
-are optional workspace members.
-
-## Deployment and upgrades
-
-Use different lock arguments for each Process instance. The example accepts
-`cid_code_hash[32] || cid_hash_type[1] || instance_salt`. Distinct salts
-keep instances in separate CKB lock groups.
-
-Check the live code and state layout before migrating. Older Intentions
-that reference a data hash still need a live code cell containing the
-original bytes. Settle them or preserve that binary before consuming the
-old code cell. Historical [deployment records](deployment/README.md) can
-differ from local builds. See the [Process upgrade steps](docs/process-example-usage.md#upgrading-an-existing-process-deployment)
-for a parallel deployment.
-
 <details>
-<summary>CID binary checks for contributors</summary>
+<summary>Code map, exported crates and integration tests</summary>
 
-The [CI workflow](.github/workflows/ci.yml) runs `make check-cid-unchanged`
-against the PR base or the previous push revision, rebuilding both with
-the same toolchain. `make check-cid-hash` checks the absolute SHA-256 pin
-in the [Makefile](Makefile) for the original build environment.
+![The Process exposes SSRI and Verify. The Test module groups the exported Rust crates and CKB-VM tests.](docs/ckb-architecture.svg)
 
-An intentional binary change requires a new, nonempty
-`cid-lock-change-approved` file explaining the change. The check refuses a
-marker inherited from the base. Remove it from the main branch once the
-approved change lands so the next change can carry its own explanation.
+The [protocol](protocol/src/lib.rs), [routing](crates/cid-intention-filter/src/lib.rs)
+and [executor](crates/cid-process-executor/src/lib.rs) crates are reusable.
+The [policy crate](crates/cid-process-example-policy/src/lib.rs) contains
+the bundled Process’s application rules. [Integration tests](tests/src/)
+use FakeRpc and the [bundled xUDT binary](tests/binaries/README.md).
 
 </details>
 
-[Original design notes](https://app.notion.com/p/ckb-devrel/Common-Intention-Dispatch-3de9f5bf382080249b91d32ad72639d9)
+[Build and deployment notes](docs/cid-verification.md#build-and-deployment) · [Process example](docs/process-example-usage.md) · [Intention CLI](docs/cid-intention-cli.md) · [Original design notes](https://app.notion.com/p/ckb-devrel/Common-Intention-Dispatch-3de9f5bf382080249b91d32ad72639d9)

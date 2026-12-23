@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="575" viewBox="0 0 1160 575" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" fill="#103d31">
+  <title id="title">How CID chooses a spend path</title>
+  <desc id="desc">CID checks the arguments, asset and group. If an input and an output both carry the chosen Process type hash, settlement takes priority. Otherwise a user input requires a timeout reclaim. Without a user input, only a fee-bounded refund is possible. A failed check rejects the transaction.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7.7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#257559"/></marker>
+  </defs>
+  <rect width="1160" height="575" rx="20" fill="#f5f9f6"/>
+  <rect x="26" y="24" width="1108" height="113" rx="16" fill="#103d31"/>
+  <g text-anchor="middle">
+    <text x="580" y="66" fill="#d6f99b" font-size="20" font-weight="620">After validating the Intention, CID checks the transaction’s inputs and outputs.</text>
+    <text x="580" y="109" fill="#fff" font-size="27" font-weight="730">Does the chosen Process type hash appear on both sides?</text>
+  </g>
+  <!-- The matching Process pair takes precedence over refund-shaped outputs. -->
+  <g fill="none" stroke="#257559" stroke-width="2.8" marker-end="url(#arrow)">
+    <path d="M200 137V190"/>
+    <path d="M771 137V190"/>
+    <path d="M580 269V329"/>
+    <path d="M960 269V329"/>
+  </g>
+  <g font-size="20" font-weight="700" fill="#196342">
+    <text x="218" y="169">Yes</text>
+    <text x="789" y="169">No</text>
+    <text x="598" y="305">No</text>
+    <text x="978" y="305">Yes</text>
+  </g>
+  <rect x="406" y="192" width="728" height="77" rx="14" fill="#fff5d9" stroke="#d89b2c" stroke-width="1.6"/>
+  <text x="770" y="239" text-anchor="middle" font-size="25" font-weight="690">Does an input use the user’s refund script?</text>
+  <rect x="26" y="192" width="348" height="314" rx="16" fill="#e5f8e3" stroke="#59b774" stroke-width="1.6"/>
+  <rect x="406" y="331" width="348" height="175" rx="16" fill="#fff5d9" stroke="#d89b2c" stroke-width="1.6"/>
+  <rect x="786" y="331" width="348" height="175" rx="16" fill="#fff5d9" stroke="#d89b2c" stroke-width="1.6"/>
+  <g font-size="25" font-weight="750">
+    <text x="50" y="235">Settlement</text>
+    <text x="430" y="372">Keyless refund</text>
+    <text x="810" y="372">Timeout reclaim</text>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="20" font-weight="620">
+    <text x="50" y="270" fill="#13704a">digest_ok</text>
+    <text x="430" y="405" fill="#8b5612">digest_incompatible</text>
+    <text x="810" y="405" fill="#8b5612">timeout_burn</text>
+  </g>
+  <g font-size="21">
+    <text x="50" y="316">Spend and recreate the</text>
+    <text x="50" y="346">chosen Process state.</text>
+    <path d="M50 376H350" stroke="#aad2b5" stroke-width="1.6"/>
+    <text x="50" y="417">CKB also runs Process</text>
+    <text x="50" y="447">Verify to enforce the</text>
+    <text x="50" y="477">application’s rules.</text>
+    <text x="430" y="447">At most 0.01 CKB may</text>
+    <text x="430" y="477">go toward the fee.</text>
+    <text x="810" y="447">Prove the timeout and</text>
+    <text x="810" y="477">refund the full amount.</text>
+  </g>
+  <text x="580" y="549" font-size="21" font-weight="620" text-anchor="middle">If a required check fails, CKB rejects the transaction. CID never switches to another path.</text>
+</svg>

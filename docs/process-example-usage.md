@@ -1,25 +1,36 @@
 # CID Process Example Usage
 
-Sample Process for CID after the Process-as-lock architecture: offline SSRI host,
-RISC-V Process with `cinnabar_main!` SSRI handlers, and FakeRpc tests.
+This payment Process shows how an application uses the
+[CID contract](../README.md#contract). Its deposit minimum, beneficiary
+rules and fee policy belong to this example.
 
-## Architecture (confirmed)
+## A payment of 600 CKB
 
-| Piece | Role |
-|-------|------|
-| Process **lock** | Process contract (code Type ID, `hash_type=type`) — all app-layer verify |
-| Process **type** | Built-in TYPE_ID (identity / Process Type ID) |
-| Intention `process_type_hash` | Script hash of that TYPE_ID type script |
-| CID | Only checks type-hash presence in inputs **and** outputs |
-| `Process.assemble` | Returns a **complete** molecule `Transaction` |
+Alice signs a transaction that creates a 600 CKB Intention. Its `user_lock`
+points back to Alice for refunds. Its `payload` encodes Bob’s payment script.
+The sequencer can settle the payment while Alice is offline.
 
-See also [`ssri-backend-interface.md`](./ssri-backend-interface.md).
+| Inputs | Outputs |
+| --- | --- |
+| Alice’s Intention (600 CKB) | Bob’s cell (600 CKB) |
+| Process state (500 CKB) | Process state (500 CKB minus the fee, same `TYPE_ID`) |
+
+The sequencer calls SSRI, adds code dependencies and confirmation headers,
+adjusts the fee and submits the transaction. CID validates the Intention
+and checks that the chosen state appears in both inputs and outputs.
+Process Verify checks that the state keeps its script and `TYPE_ID`, Bob
+receives the full 600 CKB and the state pays only the permitted fee.
+
+The Intention’s `process_type_hash` identifies the state by the script hash
+of its `TYPE_ID`. The state references the Process code by its code cell’s
+type script hash. The transaction spends the state and includes the code
+as a `CellDep`.
 
 ## Components
 
 | Path | Role |
 |------|------|
-| `contracts/cid_process_example/` | RISC-V Process lock + SSRI + host SDK wrappers |
+| `contracts/cid_process_example/` | RISC-V Process Verify, SSRI and host SDK wrappers |
 | `crates/cid-process-executor/` | Offline SSRI VM + `MockHost` for cell/tip queries |
 | `calculator/process/` | submit: `process_digest_ok_with_extras` (required deps); `_with_process` also requires deps |
 | `tests/src/process_example.rs` | FakeRpc + SSRI round-trips |
@@ -36,13 +47,13 @@ cd tests && cargo test process_example -- --nocapture
 
 ## SSRI
 
-- **Process.new_context** — empty stdin; opaque initial context bytes  
-- **Process.batch** — molecule `BatchPlan { max_intentions: 4, order: Asc, handle_size: 4 }`  
-- **Process.handle** — molecule `HandleRequest { context, intentions }`; returns
-  updated opaque context (keeps business-accepted Intentions)  
-- **Process.assemble** — stdin = context bytes; empty stdout = skip round;
-  otherwise complete molecule `Transaction`. Process state is found via host
-  `get_cells` (TYPE_ID). The Process state pays the fee.
+1. `Process.new_context` returns the initial opaque context.
+2. `Process.batch` requests up to four Intentions in ascending order, with a chunk size of four.
+3. `Process.handle` receives the context in `argv[1]` and a Molecule `IntentionList` in `argv[2]`. It returns the updated context.
+4. `Process.assemble` receives the final context in `argv[1]` and queries the host for the state by `TYPE_ID`. It returns a Molecule `Transaction` or empty output to skip the round.
+
+The host hex-encodes the arguments. See the [SSRI interface](ssri-backend-interface.md)
+for the wire format and the host’s fee adjustment.
 
 ## On-chain verification (Process **lock**)
 
