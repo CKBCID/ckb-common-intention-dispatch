@@ -42,7 +42,7 @@ English and Chinese subtitles are visible throughout.
 
 https://github.com/user-attachments/assets/85edb17a-6357-4416-9649-a08259fb6172
 
-[Jump to the Spore example](#spore-blind-box) · [Download MP4](https://raw.githubusercontent.com/CKBCID/ckb-cid-backend-server/4a2cf8760ea8e142eeb8444e1f42ece5f1874777/docs/flow/backend-flow.mp4)
+[Jump to the Spore example](#spore-blind-box)
 
 ### Test
 
@@ -113,7 +113,7 @@ backend runs a Process to transfer a Spore to the recipient’s wallet.
 
 https://github.com/user-attachments/assets/1b117297-e48c-48ff-b523-8ae2fdef87f3
 
-[Example and SSRI compatibility](https://github.com/CKBCID/ckb-cid-backend-server/blob/main/docs/flow/README.md#the-spore-example) · [Download MP4](https://raw.githubusercontent.com/CKBCID/ckb-cid-backend-server/4a2cf8760ea8e142eeb8444e1f42ece5f1874777/docs/flow/spore-blind-box.mp4)
+[Example and SSRI compatibility](https://github.com/CKBCID/ckb-cid-backend-server/blob/main/docs/flow/README.md#the-spore-example)
 
 ## How CID chooses a spend path
 
