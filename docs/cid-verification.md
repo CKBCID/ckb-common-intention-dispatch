@@ -19,7 +19,7 @@ CID verification. A malformed Intention can fail every spend path.
 | Asset | Type and data | Required capacity |
 | --- | --- | --- |
 | CKB | No type script and empty data. | At least one shannon above occupied capacity. |
-| xUDT | Official xUDT code hash with `hash_type=data1`. The first 16 bytes hold a nonzero little-endian `u128` amount. | May equal occupied capacity. |
+| xUDT | Official xUDT data hash with `hash_type=data1` or the testnet code TYPE_ID `0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb` with `hash_type=type`. The full token script must match on refund. The first 16 bytes hold a nonzero little-endian `u128` amount. | May equal occupied capacity. |
 
 The [Intention calculator](../calculator/intention/src/lib.rs) validates
 arguments when the creation instruction runs. Its xUDT builder collects

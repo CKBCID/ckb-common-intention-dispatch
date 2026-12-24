@@ -318,12 +318,51 @@ async fn digest_incompatible_ckb() {
 
 #[tokio::test]
 async fn digest_incompatible_xudt() {
+    check_xudt_refund(xudt_type_script(), None).await;
+}
+
+fn testnet_xudts() -> impl Iterator<Item = (ScriptEx, H256)> {
+    // The live testnet code Cell resolves by TYPE_ID, with a separate
+    // 32-byte issuer argument for each of the four Orderbook assets.
+    let type_id = "44ec8b96663e06cc94c8c468a4d46d7d9af69eaf418f6390c9f11bb763dda0ae"
+        .parse::<H256>()
+        .unwrap();
+    let code = "25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb"
+        .parse::<H256>()
+        .unwrap();
+    [
+        "bf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc", // DOSOPEOPLE
+        "a64698de85da2d94cad8853f32e085a53f6bb8e30d1da91ffb9f6d052f132585", // STT
+        "7f4417b26f803ed049dc1d8cff0d244bad45852fc20ce9282317461f7adcf68d", // BTTT
+        "c8dad273c2551fcabe9a9a2840daa7a2d858b7b591f1a666596a8e2571da0d7a", // ABC
+    ]
+    .into_iter()
+    .map(move |args| {
+        let asset = ScriptEx::new_type(code.0, args.parse::<H256>().unwrap().0.to_vec());
+        (asset, type_id.clone())
+    })
+}
+
+#[tokio::test]
+async fn digest_incompatible_testnet_xudt() {
+    for (asset, type_id) in testnet_xudts() {
+        check_xudt_refund(asset, Some(type_id)).await;
+    }
+}
+
+#[tokio::test]
+async fn timeout_burn_testnet_xudt_at_orderbook_boundary() {
+    for (asset, type_id) in testnet_xudts() {
+        check_xudt_timeout(asset, Some(type_id), 25).await;
+    }
+}
+
+async fn check_xudt_refund(xudt: ScriptEx, type_id_args: Option<H256>) {
     require_binary();
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
-    let skeleton = prepared_skeleton(&rpc);
+    let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, type_id_args);
     let args = cid_args(process_type_hash(), b"inc-xudt");
-    let xudt = xudt_type_script();
     let intention = seed_intention(
         &mut rpc,
         &skeleton,
@@ -1245,14 +1284,17 @@ async fn unsupported_asset_is_rejected_before_each_cid_burn_hop() {
 
 #[tokio::test]
 async fn timeout_burn_xudt() {
+    check_xudt_timeout(xudt_type_script(), None, TIMEOUT_BLOCKS).await;
+}
+
+async fn check_xudt_timeout(xudt: ScriptEx, type_id_args: Option<H256>, timeout: u64) {
     require_binary();
     let mut rpc = FakeRpcClient::default();
     seed_fakenet_xudt_cell(&mut rpc);
     seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
-    let process = seed_process_cell(&mut rpc);
-    let skeleton = prepared_skeleton(&rpc);
+    let process = crate::faker::seed_process_cell_with_timeout(&mut rpc, timeout);
+    let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, type_id_args);
     let args = cid_args(process_type_hash(), b"timeout-xudt");
-    let xudt = xudt_type_script();
     let intention = seed_intention(
         &mut rpc,
         &skeleton,
@@ -1261,7 +1303,7 @@ async fn timeout_burn_xudt() {
         Some((xudt.clone(), XUDT_AMOUNT)),
         PACK_BLOCK,
     );
-    let judge = PACK_BLOCK + TIMEOUT_BLOCKS + 1;
+    let judge = PACK_BLOCK + timeout;
     seed_header(&mut rpc, judge);
 
     let ix = timeout_burn::<FakeRpcClient>(

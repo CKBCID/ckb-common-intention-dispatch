@@ -1,0 +1,5 @@
+Intentional CID lock change for the testnet xUDT code TYPE_ID.
+Accept its exact type identity alongside the legacy Data1 identity. Keep
+full asset checks for refunds and reject crossed code hash / hash type pairs.
+A new lock deployment is needed for this behavior. Existing deployments
+are unchanged by this source update.

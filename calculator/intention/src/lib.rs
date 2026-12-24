@@ -84,7 +84,7 @@ impl<T: RPC> Operation<T> for ValidateCreateIntention {
             let code_hash: [u8; 32] = typ.code_hash().unpack();
             if !cid_protocol::is_standard_xudt(&code_hash, typ.hash_type().into()) {
                 return Err(CalculatorError::Other(
-                    "Intention xUDT type must use the official xUDT Data1 code hash".into(),
+                    "Intention xUDT type must use the official xUDT Data1 code hash or testnet xUDT TYPE_ID".into(),
                 ));
             }
         }
@@ -198,7 +198,7 @@ impl<T: RPC> Operation<T> for AddInputAssetDeps {
 /// deposit minima are enforced separately at deposit time.
 ///
 /// Applying the instruction validates CID args and the asset before funding.
-/// `xudt` attaches the official Data1 xUDT type, nonzero 16-byte amount and
+/// `xudt` attaches the supported xUDT type, nonzero 16-byte amount and
 /// the xUDT celldep. A named type script must resolve from an existing dep.
 /// The CKB-only path uses empty data and `type_script = None`.
 pub fn create_intention<T: RPC>(
