@@ -11,7 +11,8 @@ cid-protocol = { path = "../../protocol" }
 [features]
 default = ["mainnet"]
 mainnet = []
-testnet = []
+# Forward to cid-protocol so the RISC-V lock allowlists the testnet xUDT TYPE_ID.
+testnet = ["cid-protocol/testnet"]
 
 
 [[bin]]

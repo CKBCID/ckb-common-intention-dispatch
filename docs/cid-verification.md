@@ -19,7 +19,7 @@ CID verification. A malformed Intention can fail every spend path.
 | Asset | Type and data | Required capacity |
 | --- | --- | --- |
 | CKB | No type script and empty data. | At least one shannon above occupied capacity. |
-| xUDT | Official xUDT data hash with `hash_type=data1` or the testnet code TYPE_ID `0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb` with `hash_type=type`. The full token script must match on refund. The first 16 bytes hold a nonzero little-endian `u128` amount. | May equal occupied capacity. |
+| xUDT | Official xUDT data hash with `hash_type=data1`. A `--features testnet` build also accepts the testnet code TYPE_ID `0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb` with `hash_type=type`. Data1 pins the binary hash and is immutable. Accepting the TYPE_ID trusts the upgradeable secp-locked code-cell owner, who can replace the cell data without changing the TYPE_ID. Default/mainnet builds reject the TYPE_ID. Crossed pairs are rejected. The full token script must match on refund. The first 16 bytes hold a nonzero little-endian `u128` amount. | May equal occupied capacity. |
 
 The [Intention calculator](../calculator/intention/src/lib.rs) validates
 arguments when the creation instruction runs. Its xUDT builder collects
@@ -89,8 +89,12 @@ and [transaction tests](../tests/src/tests.rs).
 Use stable Rust for `cargo check --locked` and `cargo build --locked`.
 Host builds that link OpenSSL need its development headers and `pkg-config`.
 The [test commands](../README.md#build-and-test) cover host and RISC-V targets.
-`make build` replaces `build/release/`. To retain other artifacts, use
-[the contract build script](../scripts/build-all-contracts.sh).
+Default `make build` is a mainnet lock (official xUDT Data1 only).
+`make test` rebuilds with `--features testnet` so CKB-VM tests can spend the
+testnet xUDT TYPE_ID. `make build` replaces `build/release/`. To retain other
+artifacts, use [the contract build script](../scripts/build-all-contracts.sh).
+Local `data_hash` values vary by toolchain; the live testnet v0.1.5 hashes
+are recorded in [deployment notes](../deployment/README.md).
 
 Give each Process instance distinct arguments. The bundled Process uses
 `cid_code_hash[32] || cid_hash_type[1] || instance_salt`. Distinct salts

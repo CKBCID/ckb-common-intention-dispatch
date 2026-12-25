@@ -111,10 +111,15 @@ or newer. CI uses Clang 18.
 
 ```sh
 cargo test --locked
+cargo test --locked --features testnet
 make prepare
 make build CARGO_ARGS=--locked
 make test CARGO_ARGS=--locked
 ```
+
+Default `make build` is a mainnet lock: it allowlists official xUDT Data1 only.
+`make test` rebuilds the RISC-V contracts with `--features testnet` so the
+CKB-VM suite can spend the testnet xUDT TYPE_ID.
 
 <details>
 <summary>Code map, exported crates and integration tests</summary>

@@ -10,3 +10,10 @@ cid_process_example-calculator = { path = "../calculator/process" }
 ckb-always-success-script = "0.0.1"
 tokio = { version = "1", features = ["macros", "rt"] }
 ckb-system-scripts = "=0.5.4"
+
+[features]
+default = []
+testnet = [
+  "ckb_common_intention_dispatcher-calculator/testnet",
+  "cid_process_example-calculator/testnet",
+]

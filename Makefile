@@ -35,8 +35,12 @@ build:
 		$(MAKE) -e -C contracts/$(CONTRACT) build; \
 	fi
 
+# VM tests spend Intentions that use the testnet xUDT TYPE_ID, so rebuild the
+# RISC-V contracts with `--features testnet` before running them. Default
+# `make build` stays mainnet and allowlists only official xUDT Data1.
 test:
-	cd tests && cargo test $(CARGO_ARGS) -- --nocapture
+	$(MAKE) build CARGO_ARGS="$(strip $(CARGO_ARGS) --features testnet)"
+	cd tests && cargo test $(CARGO_ARGS) --features testnet -- --nocapture
 
 # Expected sha256 of `ckb_common_intention_dispatcher` after `make build` in the
 # known deploy / agent environment. Filter/Sequencer work must not change this

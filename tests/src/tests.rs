@@ -27,7 +27,7 @@ use ckb_common_intention_dispatcher_calculator::{
     Payload, ERROR_ARGS_INVALID, ERROR_HEADER_MISSING, ERROR_MIXED_CID_LOCK, ERROR_PARTIAL_DIGEST,
     ERROR_PROCESS_MISMATCH, ERROR_REFUND_ASSET_MISMATCH, ERROR_REFUND_MISSING,
     ERROR_TIMEOUT_NOT_REACHED, ERROR_UNKNOWN_BRANCH, ERROR_UNSUPPORTED_TYPE, ERROR_ZERO_ASSET,
-    MAX_REFUND_FEE, TIMEOUT_BLOCKS, XUDT_CODE_HASH,
+    MAX_REFUND_FEE, TIMEOUT_BLOCKS, XUDT_CODE_HASH, XUDT_TESTNET_TYPE_HASH,
 };
 
 use crate::faker::{
@@ -355,6 +355,316 @@ async fn timeout_burn_testnet_xudt_at_orderbook_boundary() {
     for (asset, type_id) in testnet_xudts() {
         check_xudt_timeout(asset, Some(type_id), 25).await;
     }
+}
+
+fn first_testnet_xudt() -> (ScriptEx, H256) {
+    testnet_xudts().next().expect("orderbook TYPE_ID assets")
+}
+
+fn crossed_xudt_type(code_hash: [u8; 32], hash_type: ScriptHashType) -> Script {
+    let issuer = user_script();
+    Script::new_builder()
+        .code_hash(H256(code_hash).pack())
+        .hash_type(hash_type)
+        .args(issuer.calc_script_hash().as_slice().to_vec().pack())
+        .build()
+}
+
+async fn seed_crossed_xudt_intention(
+    rpc: &mut FakeRpcClient,
+    skeleton: &ckb_cinnabar_calculator::skeleton::TransactionSkeleton,
+    type_script: Script,
+    payload: &[u8],
+) -> ckb_cinnabar_calculator::re_exports::ckb_types::packed::OutPoint {
+    let lock = cid_lock(cid_args(process_type_hash(), payload))
+        .to_script(skeleton)
+        .expect("cid lock");
+    let cell = CellOutputEx::new_from_scripts(
+        lock,
+        Some(type_script),
+        XUDT_AMOUNT.to_le_bytes().to_vec(),
+        Some(CKB_CAPACITY),
+    )
+    .expect("crossed xUDT intention");
+    let out = fake_outpoint();
+    rpc.insert_fake_cell(
+        out.clone(),
+        cell,
+        Some(fake_header_view(PACK_BLOCK, PACK_BLOCK, PACK_BLOCK)),
+    );
+    out
+}
+
+#[tokio::test]
+async fn crossed_xudt_pairs_are_unsupported_on_refund_and_timeout() {
+    require_binary();
+    let type_id = "44ec8b96663e06cc94c8c468a4d46d7d9af69eaf418f6390c9f11bb763dda0ae"
+        .parse::<H256>()
+        .unwrap();
+    for (label, type_script) in [
+        (
+            "TYPE_ID hash with data1",
+            crossed_xudt_type(XUDT_TESTNET_TYPE_HASH, ScriptHashType::Data1),
+        ),
+        (
+            "official Data1 hash with type",
+            crossed_xudt_type(XUDT_CODE_HASH, ScriptHashType::Type),
+        ),
+    ] {
+        for timeout in [false, true] {
+            let mut rpc = FakeRpcClient::default();
+            seed_fakenet_xudt_cell(&mut rpc);
+            seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+            let process = seed_process_cell(&mut rpc);
+            let judge = PACK_BLOCK + TIMEOUT_BLOCKS;
+            seed_header(&mut rpc, judge);
+            // Keep both the Data1 xUDT dep and a TYPE_ID-resolved xUDT dep so a
+            // crossed identity can still load the real xUDT binary when CKB
+            // finds a matching dep. CID must then reject the pair.
+            let mut skeleton =
+                crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id.clone()));
+            skeleton.celldeps.push(
+                crate::faker::prepared_skeleton(&rpc)
+                    .celldeps
+                    .into_iter()
+                    .find(|dep| dep.name == "xudt")
+                    .expect("data1 xUDT dep"),
+            );
+            let intention = seed_crossed_xudt_intention(
+                &mut rpc,
+                &skeleton,
+                type_script.clone(),
+                label.as_bytes(),
+            )
+            .await;
+            let refund_type = ScriptEx::from(type_script.clone());
+            let ix = if timeout {
+                timeout_burn::<FakeRpcClient>(
+                    outpoint_ids(&intention),
+                    user_address(),
+                    user_lock(),
+                    CKB_CAPACITY,
+                    Some((refund_type, XUDT_AMOUNT)),
+                    judge,
+                    outpoint_ids(&process),
+                )
+            } else {
+                digest_incompatible::<FakeRpcClient>(
+                    outpoint_ids(&intention),
+                    user_lock(),
+                    CKB_CAPACITY,
+                    Some((refund_type, XUDT_AMOUNT)),
+                )
+            };
+            let err = verify(&rpc, skeleton, vec![ix])
+                .await
+                .expect_err("crossed xUDT pair must fail");
+            assert_eq!(
+                exit(err),
+                ERROR_UNSUPPORTED_TYPE,
+                "{label} timeout={timeout}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn testnet_xudt_refund_rejects_wrong_issuer_args() {
+    require_binary();
+    let (asset, type_id) = first_testnet_xudt();
+    let mut rpc = FakeRpcClient::default();
+    seed_fakenet_xudt_cell(&mut rpc);
+    let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id));
+    let intention = seed_intention(
+        &mut rpc,
+        &skeleton,
+        cid_args(process_type_hash(), b"type-id-issuer"),
+        CKB_CAPACITY,
+        Some((asset.clone(), XUDT_AMOUNT)),
+        PACK_BLOCK,
+    );
+    let wrong = ScriptEx::new_type(
+        XUDT_TESTNET_TYPE_HASH,
+        dest_script().calc_script_hash().as_slice().to_vec(),
+    );
+    let ix = digest_incompatible::<FakeRpcClient>(
+        outpoint_ids(&intention),
+        user_lock(),
+        CKB_CAPACITY,
+        Some((wrong, XUDT_AMOUNT)),
+    );
+    let err = verify(&rpc, skeleton, vec![ix])
+        .await
+        .expect_err("TYPE_ID refund must keep issuer args");
+    assert_eq!(exit(err), ERROR_REFUND_ASSET_MISMATCH);
+}
+
+#[tokio::test]
+async fn testnet_xudt_timeout_rejects_wrong_issuer_args() {
+    require_binary();
+    let (asset, type_id) = first_testnet_xudt();
+    let mut rpc = FakeRpcClient::default();
+    seed_fakenet_xudt_cell(&mut rpc);
+    seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+    let process = seed_process_cell(&mut rpc);
+    let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id));
+    let intention = seed_intention(
+        &mut rpc,
+        &skeleton,
+        cid_args(process_type_hash(), b"type-id-issuer-timeout"),
+        CKB_CAPACITY,
+        Some((asset, XUDT_AMOUNT)),
+        PACK_BLOCK,
+    );
+    let judge = PACK_BLOCK + TIMEOUT_BLOCKS;
+    seed_header(&mut rpc, judge);
+    let wrong = ScriptEx::new_type(
+        XUDT_TESTNET_TYPE_HASH,
+        dest_script().calc_script_hash().as_slice().to_vec(),
+    );
+    let ix = timeout_burn::<FakeRpcClient>(
+        outpoint_ids(&intention),
+        user_address(),
+        user_lock(),
+        CKB_CAPACITY,
+        Some((wrong, XUDT_AMOUNT)),
+        judge,
+        outpoint_ids(&process),
+    );
+    let err = verify(&rpc, skeleton, vec![ix])
+        .await
+        .expect_err("TYPE_ID timeout must keep issuer args");
+    assert_eq!(exit(err), ERROR_REFUND_ASSET_MISMATCH);
+}
+
+#[tokio::test]
+async fn testnet_xudt_short_amount_is_unsupported() {
+    require_binary();
+    let (asset, type_id) = first_testnet_xudt();
+    for timeout in [false, true] {
+        let mut rpc = FakeRpcClient::default();
+        seed_fakenet_xudt_cell(&mut rpc);
+        seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+        let process = seed_process_cell(&mut rpc);
+        let judge = PACK_BLOCK + TIMEOUT_BLOCKS;
+        seed_header(&mut rpc, judge);
+        let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id.clone()));
+        let lock = cid_lock(cid_args(process_type_hash(), b"type-id-short"))
+            .to_script(&skeleton)
+            .expect("cid lock");
+        let packed = asset.clone().to_script(&skeleton).expect("TYPE_ID xUDT");
+        let cell = CellOutputEx::new_from_scripts(
+            lock,
+            Some(packed),
+            XUDT_AMOUNT.to_le_bytes()[..8].to_vec(),
+            Some(CKB_CAPACITY),
+        )
+        .expect("short TYPE_ID amount");
+        let intention = fake_outpoint();
+        rpc.insert_fake_cell(
+            intention.clone(),
+            cell,
+            Some(fake_header_view(PACK_BLOCK, PACK_BLOCK, PACK_BLOCK)),
+        );
+        let ix = if timeout {
+            timeout_burn::<FakeRpcClient>(
+                outpoint_ids(&intention),
+                user_address(),
+                user_lock(),
+                CKB_CAPACITY,
+                Some((asset.clone(), XUDT_AMOUNT)),
+                judge,
+                outpoint_ids(&process),
+            )
+        } else {
+            digest_incompatible::<FakeRpcClient>(
+                outpoint_ids(&intention),
+                user_lock(),
+                CKB_CAPACITY,
+                Some((asset.clone(), XUDT_AMOUNT)),
+            )
+        };
+        let err = verify(&rpc, skeleton, vec![ix])
+            .await
+            .expect_err("short TYPE_ID amount must fail");
+        assert_eq!(exit(err), ERROR_UNSUPPORTED_TYPE, "timeout={timeout}");
+    }
+}
+
+#[tokio::test]
+async fn testnet_xudt_refund_capacity_haircut_is_rejected() {
+    let (asset, type_id) = first_testnet_xudt();
+    for timeout in [false, true] {
+        let mut rpc = FakeRpcClient::default();
+        seed_fakenet_xudt_cell(&mut rpc);
+        let process = seed_process_cell(&mut rpc);
+        let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id.clone()));
+        let intention = seed_intention(
+            &mut rpc,
+            &skeleton,
+            cid_args(process_type_hash(), b"type-id-capacity"),
+            CKB_CAPACITY,
+            Some((asset.clone(), XUDT_AMOUNT)),
+            PACK_BLOCK,
+        );
+        let ix = if timeout {
+            seed_user_cell(&mut rpc, USER_CELL_CAPACITY);
+            seed_header(&mut rpc, PACK_BLOCK + TIMEOUT_BLOCKS);
+            timeout_burn(
+                outpoint_ids(&intention),
+                user_address(),
+                user_lock(),
+                CKB_CAPACITY - 100_000_000,
+                Some((asset.clone(), XUDT_AMOUNT)),
+                PACK_BLOCK + TIMEOUT_BLOCKS,
+                outpoint_ids(&process),
+            )
+        } else {
+            digest_incompatible(
+                outpoint_ids(&intention),
+                user_lock(),
+                CKB_CAPACITY - 100_000_000,
+                Some((asset.clone(), XUDT_AMOUNT)),
+            )
+        };
+        let err = verify(&rpc, skeleton, vec![ix])
+            .await
+            .expect_err("TYPE_ID refund must keep CKB as well as tokens");
+        assert_eq!(exit(err), ERROR_REFUND_ASSET_MISMATCH);
+    }
+}
+
+#[tokio::test]
+async fn digest_ok_testnet_xudt() {
+    require_binary();
+    let (asset, type_id) = first_testnet_xudt();
+    let mut rpc = FakeRpcClient::default();
+    seed_fakenet_xudt_cell(&mut rpc);
+    let skeleton = crate::faker::prepared_skeleton_with_xudt(&rpc, Some(type_id));
+    let intention = seed_intention(
+        &mut rpc,
+        &skeleton,
+        cid_args(process_type_hash(), b"type-id-ok"),
+        CKB_CAPACITY,
+        Some((asset.clone(), XUDT_AMOUNT)),
+        PACK_BLOCK,
+    );
+    let process = seed_process_cell(&mut rpc);
+    let ix = digest_ok::<FakeRpcClient>(
+        outpoint_ids(&intention),
+        outpoint_ids(&process),
+        Some(AddOutputCell {
+            lock_script: dest_lock(),
+            type_script: Some(asset),
+            data: XUDT_AMOUNT.to_le_bytes().to_vec(),
+            capacity: CKB_CAPACITY,
+            absolute_capacity: true,
+            type_id: false,
+        }),
+    );
+    verify(&rpc, skeleton, vec![ix])
+        .await
+        .expect("digest_ok TYPE_ID xUDT settlement");
 }
 
 async fn check_xudt_refund(xudt: ScriptEx, type_id_args: Option<H256>) {

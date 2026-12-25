@@ -212,6 +212,12 @@ pub fn decode_args(args: &[u8]) -> Result<([u8; 32], CidEntry), CodecError> {
 
 /// TYPE_ID script hash of the CKB testnet xUDT code Cell, output 0 of
 /// 0xbf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f.
+///
+/// This TYPE_ID stays live when the code-cell owner upgrades the cell data.
+/// The live lock is secp256k1, so accepting this identity trusts that owner.
+/// Official xUDT Data1 ([`XUDT_CODE_HASH`]) pins the binary hash and is the
+/// immutable identity. Compile TYPE_ID acceptance in only with the `testnet`
+/// feature.
 pub const XUDT_TESTNET_TYPE_HASH: [u8; 32] = [
     0x25, 0xc2, 0x9d, 0xc3, 0x17, 0x81, 0x1a, 0x6f, 0x6f, 0x39, 0x85, 0xa7, 0xa9, 0xeb, 0xc4, 0x83,
     0x8b, 0xd3, 0x88, 0xd1, 0x9d, 0x0f, 0xee, 0xec, 0xf0, 0xbc, 0xd6, 0x0f, 0x6c, 0x09, 0x75, 0xbb,
@@ -219,9 +225,17 @@ pub const XUDT_TESTNET_TYPE_HASH: [u8; 32] = [
 
 /// Match the deployment as a pair. The Process decides which individual
 /// tokens (full script hashes) it trades and how many decimals they use.
+///
+/// Official xUDT is accepted only as `hash_type=data1` plus [`XUDT_CODE_HASH`].
+/// That Data1 pin is immutable: a different binary is a different identity.
+/// The testnet TYPE_ID pair (`hash_type=type` plus [`XUDT_TESTNET_TYPE_HASH`])
+/// is accepted only when the `testnet` feature is enabled. A mainnet build
+/// must not allowlist that TYPE_ID, because the upgradeable secp-locked code
+/// cell owner can replace the xUDT binary without changing the TYPE_ID.
 pub fn is_standard_xudt(code_hash: &[u8], hash_type: u8) -> bool {
     match hash_type {
         SCRIPT_HASH_TYPE_DATA1 => code_hash == XUDT_CODE_HASH,
+        #[cfg(feature = "testnet")]
         SCRIPT_HASH_TYPE_TYPE => code_hash == XUDT_TESTNET_TYPE_HASH,
         _ => false,
     }
@@ -234,7 +248,10 @@ mod tests {
     #[test]
     fn xudt_deployment_and_hash_type_must_match() {
         let testnet = XUDT_TESTNET_TYPE_HASH;
+        #[cfg(feature = "testnet")]
         assert!(is_standard_xudt(&testnet, SCRIPT_HASH_TYPE_TYPE));
+        #[cfg(not(feature = "testnet"))]
+        assert!(!is_standard_xudt(&testnet, SCRIPT_HASH_TYPE_TYPE));
         assert!(is_standard_xudt(&XUDT_CODE_HASH, SCRIPT_HASH_TYPE_DATA1));
         assert!(!is_standard_xudt(&testnet, SCRIPT_HASH_TYPE_DATA1));
         assert!(!is_standard_xudt(&XUDT_CODE_HASH, SCRIPT_HASH_TYPE_TYPE));
