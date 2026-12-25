@@ -133,6 +133,13 @@ pub fn outpoint_ids(out: &OutPoint) -> (Hash256, u32) {
 }
 
 pub fn prepared_skeleton(rpc: &FakeRpcClient) -> TransactionSkeleton {
+    prepared_skeleton_with_xudt(rpc, None)
+}
+
+pub fn prepared_skeleton_with_xudt(
+    rpc: &FakeRpcClient,
+    type_id_args: Option<H256>,
+) -> TransactionSkeleton {
     let prepare = Instruction::<FakeRpcClient>::new(vec![
         Box::new(AddFakeAlwaysSuccessCelldep {}),
         Box::new(AddFakeContractCelldepByName {
@@ -147,7 +154,7 @@ pub fn prepared_skeleton(rpc: &FakeRpcClient) -> TransactionSkeleton {
         }),
         Box::new(AddFakeContractCelldepByName {
             contract: "xudt".into(),
-            type_id_args: None,
+            type_id_args,
             contract_binary_path: XUDT_BIN.into(),
         }),
     ]);

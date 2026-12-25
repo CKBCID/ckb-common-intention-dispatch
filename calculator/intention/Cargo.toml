@@ -6,3 +6,7 @@ edition = "2021"
 [dependencies]
 ckb-cinnabar-calculator = { workspace = true }
 cid-protocol = { path = "../../protocol" }
+
+[features]
+default = []
+testnet = ["cid-protocol/testnet"]

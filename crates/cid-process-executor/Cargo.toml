@@ -13,3 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_molecule = "1.1"
 cid-protocol = { path = "../../protocol" }
 cid-intention-filter = { path = "../cid-intention-filter" }
+
+[features]
+default = []
+testnet = ["cid-protocol/testnet", "cid-intention-filter/testnet"]

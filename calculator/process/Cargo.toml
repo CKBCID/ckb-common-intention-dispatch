@@ -9,3 +9,12 @@ cid-protocol = { path = "../../protocol" }
 cid-process-executor = { path = "../../crates/cid-process-executor" }
 cid-process-example-policy = { path = "../../crates/cid-process-example-policy" }
 cid-intention-filter = { path = "../../crates/cid-intention-filter" }
+
+[features]
+default = []
+testnet = [
+  "cid-protocol/testnet",
+  "cid-process-example-policy/testnet",
+  "cid-process-executor/testnet",
+  "cid-intention-filter/testnet",
+]

@@ -84,7 +84,17 @@ impl<T: RPC> Operation<T> for ValidateCreateIntention {
             let code_hash: [u8; 32] = typ.code_hash().unpack();
             if !cid_protocol::is_standard_xudt(&code_hash, typ.hash_type().into()) {
                 return Err(CalculatorError::Other(
-                    "Intention xUDT type must use the official xUDT Data1 code hash".into(),
+                    {
+                        #[cfg(feature = "testnet")]
+                        {
+                            "Intention xUDT type must use the official xUDT Data1 code hash or testnet xUDT TYPE_ID"
+                        }
+                        #[cfg(not(feature = "testnet"))]
+                        {
+                            "Intention xUDT type must use the official xUDT Data1 code hash"
+                        }
+                    }
+                    .into(),
                 ));
             }
         }
@@ -198,7 +208,7 @@ impl<T: RPC> Operation<T> for AddInputAssetDeps {
 /// deposit minima are enforced separately at deposit time.
 ///
 /// Applying the instruction validates CID args and the asset before funding.
-/// `xudt` attaches the official Data1 xUDT type, nonzero 16-byte amount and
+/// `xudt` attaches the supported xUDT type, nonzero 16-byte amount and
 /// the xUDT celldep. A named type script must resolve from an existing dep.
 /// The CKB-only path uses empty data and `type_script = None`.
 pub fn create_intention<T: RPC>(
@@ -421,6 +431,7 @@ pub use cid_protocol::{
     ERROR_REFUND_ASSET_MISMATCH, ERROR_REFUND_MISSING, ERROR_TIMEOUT_NOT_REACHED,
     ERROR_UNKNOWN_BRANCH, ERROR_UNSUPPORTED_TYPE, ERROR_ZERO_ASSET, HOP_DIGEST_INCOMPATIBLE,
     HOP_DIGEST_OK, HOP_TIMEOUT_BURN, MAX_REFUND_FEE, TIMEOUT_BLOCKS, XUDT_CODE_HASH,
+    XUDT_TESTNET_TYPE_HASH,
 };
 
 #[cfg(test)]
@@ -478,8 +489,15 @@ mod tests {
         for asset in [
             ScriptEx::new_type(XUDT_CODE_HASH, Vec::new()),
             ScriptEx::new_code([0xAA; 32], Vec::new()),
+            ScriptEx::new_code(XUDT_TESTNET_TYPE_HASH, Vec::new()),
         ] {
             let args = encode_cid_args([1; 32], CidScript::default(), Payload::default());
+            assert_invalid_create(args, Some((asset, 1)), "official xUDT Data1");
+        }
+        #[cfg(not(feature = "testnet"))]
+        {
+            let args = encode_cid_args([1; 32], CidScript::default(), Payload::default());
+            let asset = ScriptEx::new_type(XUDT_TESTNET_TYPE_HASH, Vec::new());
             assert_invalid_create(args, Some((asset, 1)), "official xUDT Data1");
         }
     }

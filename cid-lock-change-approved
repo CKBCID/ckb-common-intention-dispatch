@@ -1,0 +1,8 @@
+Intentional CID lock change for the testnet xUDT code TYPE_ID.
+Accept its exact type identity alongside the legacy Data1 identity only when
+the lock is built with `--features testnet`. Default/mainnet builds keep
+Data1 as the sole xUDT identity. Keep full asset checks for refunds and
+reject crossed code hash / hash type pairs. Accepting the TYPE_ID trusts
+the upgradeable secp-locked code-cell owner; Data1 remains the immutable
+pinned identity. A new lock deployment is needed for this behavior.
+Existing deployments are unchanged by this source update.

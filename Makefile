@@ -35,8 +35,12 @@ build:
 		$(MAKE) -e -C contracts/$(CONTRACT) build; \
 	fi
 
+# VM tests spend Intentions that use the testnet xUDT TYPE_ID, so rebuild the
+# RISC-V contracts with `--features testnet` before running them. Default
+# `make build` stays mainnet and allowlists only official xUDT Data1.
 test:
-	cd tests && cargo test $(CARGO_ARGS) -- --nocapture
+	$(MAKE) build CARGO_ARGS="$(strip $(CARGO_ARGS) --features testnet)"
+	cd tests && cargo test $(CARGO_ARGS) --features testnet -- --nocapture
 
 # Expected sha256 of `ckb_common_intention_dispatcher` after `make build` in the
 # known deploy / agent environment. Filter/Sequencer work must not change this
@@ -45,17 +49,17 @@ test:
 # the same source) — CI always uses `check-cid-unchanged` against the PR base
 # or push `before` SHA instead.
 #
-# Refreshed for the intentional state-cell timeout change (grill spec §7.4) on
+# Refreshed for the intentional testnet xUDT TYPE_ID support on
 # the agent machine that rebuilt it: Homebrew clang 16.0.6, rustc 1.99.1,
 # arm64-apple-darwin. A different toolchain produces a different hash.
-CID_LOCK_SHA256 := 3b2981daa7c5bf6413a86ecba324778395991cb02afe81dace0afccfbac877a6
+CID_LOCK_SHA256 := 9cd8f07710d60f1b92cab413e33f6c7066fd3da0889100e02fc4da34a8d0a42f
 
 check-cid-hash:
 	@test -f build/release/ckb_common_intention_dispatcher || { \
 		echo "missing build/release/ckb_common_intention_dispatcher — run make build first"; \
 		exit 1; \
 	}
-	@if echo "$(CID_LOCK_SHA256)  build/release/ckb_common_intention_dispatcher" | sha256sum --check; then \
+	@if echo "$(CID_LOCK_SHA256)  build/release/ckb_common_intention_dispatcher" | sha256sum -c -; then \
 		: ; \
 	else \
 		echo "actual: $$(sha256sum build/release/ckb_common_intention_dispatcher)"; \

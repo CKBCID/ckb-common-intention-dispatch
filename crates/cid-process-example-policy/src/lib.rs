@@ -226,7 +226,7 @@ pub fn classify_intention_ckb_or_xudt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cid_protocol::{Payload, SCRIPT_HASH_TYPE_TYPE, XUDT_CODE_HASH};
+    use cid_protocol::{Payload, SCRIPT_HASH_TYPE_TYPE, XUDT_CODE_HASH, XUDT_TESTNET_TYPE_HASH};
 
     fn lock_for(pth: [u8; 32]) -> Script {
         lock_for_beneficiary(
@@ -322,6 +322,30 @@ mod tests {
         assert_eq!(
             classify_intention(&lock, 1, Some((&XUDT_CODE_HASH, 2)), &data),
             FILTER_ACCEPTED
+        );
+    }
+
+    #[test]
+    fn testnet_type_id_requires_feature_and_matching_hash_type() {
+        let lock = lock_for([0xA1; 32]);
+        let data = 1u128.to_le_bytes();
+        #[cfg(feature = "testnet")]
+        assert_eq!(
+            classify_intention(&lock, 1, Some((&XUDT_TESTNET_TYPE_HASH, 1)), &data),
+            FILTER_ACCEPTED
+        );
+        #[cfg(not(feature = "testnet"))]
+        assert_eq!(
+            classify_intention(&lock, 1, Some((&XUDT_TESTNET_TYPE_HASH, 1)), &data),
+            FILTER_UNSUPPORTED_ASSET
+        );
+        assert_eq!(
+            classify_intention(&lock, 1, Some((&XUDT_TESTNET_TYPE_HASH, 2)), &data),
+            FILTER_UNSUPPORTED_ASSET
+        );
+        assert_eq!(
+            classify_intention(&lock, 1, Some((&XUDT_CODE_HASH, 1)), &data),
+            FILTER_UNSUPPORTED_ASSET
         );
     }
 

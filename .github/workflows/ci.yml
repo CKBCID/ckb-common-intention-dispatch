@@ -29,6 +29,18 @@ jobs:
         run: cargo build --locked
       - name: Build RISC-V contract
         run: make build CLANG=clang-18 CARGO_ARGS=--locked
+      - name: Confirm mainnet lock omits testnet xUDT TYPE_ID
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          data = Path("build/release/ckb_common_intention_dispatcher").read_bytes()
+          type_id = bytes.fromhex("25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb")
+          data1 = bytes.fromhex("50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95")
+          if type_id in data:
+              raise SystemExit("mainnet CID lock still embeds the testnet xUDT TYPE_ID")
+          if data1 not in data:
+              raise SystemExit("mainnet CID lock is missing the official xUDT Data1 hash")
+          PY
       # Never run the absolute CID_LOCK_SHA256 pin on GHA — that hash is
       # deploy/agent-env specific and differs on ubuntu runners for the same
       # source. Always rebuild the comparison ref with the same toolchain and
@@ -51,10 +63,14 @@ jobs:
           make check-cid-unchanged BASE_SHA="${BASE_SHA}" CLANG=clang-18 CARGO_ARGS=--locked
       - name: Host default tests
         run: cargo test --locked
+      - name: Host testnet feature tests
+        run: cargo test --locked --features testnet
       - name: Lint host crates
         run: cargo clippy --locked -p cid-protocol -p cid-intention-filter -p ckb_common_intention_dispatcher-calculator -p cid_process_example-calculator -p cid-process-executor -p ckb_common_intention_dispatcher-tests -p cid-intention-cli --all-targets -- -D warnings
       - name: Protocol tests
         run: cargo test --locked -p cid-protocol
+      - name: Protocol testnet feature tests
+        run: cargo test --locked -p cid-protocol --features testnet
       - name: Intention filter / route tests
         run: cargo test --locked -p cid-intention-filter
       - name: Intention CLI tests
@@ -63,8 +79,10 @@ jobs:
         env:
           TARGET_CC: clang-18
         run: cargo clippy --locked -p ckb_common_intention_dispatcher --target riscv64imac-unknown-none-elf -- -D warnings
-      - name: CKB-VM security regression tests
-        run: make test CARGO_ARGS=--locked
+      - name: Lint contract with testnet feature
+        env:
+          TARGET_CC: clang-18
+        run: cargo clippy --locked -p ckb_common_intention_dispatcher --features testnet --target riscv64imac-unknown-none-elf -- -D warnings
       - name: Record contract binary hash
         run: sha256sum build/release/ckb_common_intention_dispatcher > build/release/SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -73,3 +91,5 @@ jobs:
           path: |
             build/release/ckb_common_intention_dispatcher
             build/release/SHA256SUMS
+      - name: CKB-VM security regression tests
+        run: make test CARGO_ARGS=--locked
