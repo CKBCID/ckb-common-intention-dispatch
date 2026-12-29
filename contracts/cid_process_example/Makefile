@@ -27,6 +27,7 @@ build:
 		for binary in $(BINARIES); do \
 			echo "Copying binary $$binary to build directory"; \
 			cp "$(CARGO_TARGET_DIR)/riscv64imac-unknown-none-elf/$(MODE)/$$binary" "$(TOP)/$(BUILD_DIR)/"; \
+			python3 scripts/map_program.py "$(TOP)/$(BUILD_DIR)/$$binary"; \
 		done \
 	fi
 

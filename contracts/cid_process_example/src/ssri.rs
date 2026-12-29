@@ -274,7 +274,15 @@ const PROCESS_CODE_HASH: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/p
 const PROCESS_HASH_TYPE: u8 = include_bytes!(concat!(env!("OUT_DIR"), "/process_hash_type"))[0];
 
 fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
-    let op = host::find_type_id(&process_type_hash)?.ok_or(ProcessError::ReadFailed)?;
+    let mut lookup = crate::lookup::Lookup::default();
+    let op = lookup.state(
+        &process_type_hash,
+        ckb_ssri_std::indexer::Script {
+            code_hash: PROCESS_CODE_HASH,
+            hash_type: PROCESS_HASH_TYPE,
+            args: Vec::new(),
+        },
+    )?;
     let live = host::get_cell_by_out_point(&op)?;
     let typ = live
         .output
@@ -293,7 +301,7 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
     let code_hash: [u8; 32] = lock.code_hash().unpack();
     let hash_type = lock.hash_type().into();
     if (code_hash, hash_type) != (PROCESS_CODE_HASH, PROCESS_HASH_TYPE)
-        && !host::matches_program(&code_hash, hash_type)?
+        && !lookup.matches_program(&code_hash, hash_type)?
     {
         return Err(ProcessError::ProcessLockMismatch);
     }

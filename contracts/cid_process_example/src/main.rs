@@ -4,6 +4,7 @@
 mod classify;
 mod deposit;
 mod host;
+mod lookup;
 mod ssri;
 mod verify;
 

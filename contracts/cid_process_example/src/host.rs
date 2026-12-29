@@ -15,7 +15,6 @@ use ckb_ssri_std::high_level::{
 };
 use ckb_ssri_std::indexer::{Order, SearchKey};
 use ckb_std::ckb_types::packed::{Byte32, CellOutput, Header, OutPoint};
-use ckb_std::ckb_types::prelude::Entity;
 
 /// Cell loaded from the SSRI host by out point.
 #[derive(Clone, Debug)]
@@ -54,45 +53,4 @@ pub fn header_by_number(block_number: u64) -> Result<Header, ProcessError> {
 
 pub fn block_hash(block_number: u64) -> Result<Byte32, ProcessError> {
     get_block_hash(block_number).map_err(|_| ProcessError::HostQueryFailed)
-}
-
-/// CID extension: resolve a live built-in TYPE_ID by its full script hash.
-pub fn find_type_id(hash: &[u8; 32]) -> Result<Option<OutPoint>, ProcessError> {
-    let mut bytes = [0u8; OutPoint::TOTAL_SIZE];
-    let mut len = bytes.len();
-    let errno: usize;
-    unsafe {
-        core::arch::asm!(
-            "ecall",
-            inlateout("a0") bytes.as_mut_ptr() => errno,
-            in("a1") &mut len,
-            in("a2") hash.as_ptr(),
-            in("a7") 2387usize,
-        );
-    }
-    match errno {
-        0 if len == bytes.len() => OutPoint::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| ProcessError::HostQueryFailed),
-        2 => Ok(None),
-        _ => Err(ProcessError::HostQueryFailed),
-    }
-}
-
-/// CID extension: check whether a lock code reference resolves to this guest.
-pub fn matches_program(hash: &[u8; 32], hash_type: u8) -> Result<bool, ProcessError> {
-    let errno: usize;
-    unsafe {
-        core::arch::asm!(
-            "ecall",
-            inlateout("a0") hash.as_ptr() => errno,
-            in("a1") usize::from(hash_type),
-            in("a7") 2397usize,
-        );
-    }
-    match errno {
-        0 => Ok(true),
-        2 => Ok(false),
-        _ => Err(ProcessError::HostQueryFailed),
-    }
 }

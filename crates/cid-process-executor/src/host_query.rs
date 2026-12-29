@@ -17,11 +17,10 @@
 //! `SearchKey` / `Pagination` / `LiveCell` encodings match ckb-ssri-std
 //! `indexer.rs` (`serde_molecule` tables).
 
-use cid_protocol::TYPE_ID_CODE_HASH;
-use ckb_types::packed::{CellOutput, Header, OutPoint, Script as PackedScript, Transaction};
+use ckb_types::packed::{CellOutput, Header, OutPoint, Transaction};
 use ckb_types::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// One live cell the guest may resolve by out point.
@@ -104,59 +103,6 @@ pub trait HostQuery {
         last_cursor: &[u8],
     ) -> Result<Vec<u8>, HostQueryError>;
 
-    /// 2387 — live built-in TYPE_ID cell by full type script hash.
-    ///
-    /// Backends with a script-hash index can override this lookup. The default
-    /// adapts the existing indexer API on the host side.
-    fn find_type_id(&self, hash: &[u8; 32]) -> Result<Option<OutPoint>, HostQueryError> {
-        let key = SearchKey {
-            script: Script {
-                code_hash: TYPE_ID_CODE_HASH,
-                hash_type: 1,
-                args: Vec::new(),
-            },
-            script_type: ScriptType::Type,
-            with_data: Some(false),
-            ..Default::default()
-        };
-        let key = serde_molecule::to_vec(&key, false).map_err(|_| HostQueryError::Encoding)?;
-        let mut cursor = Vec::new();
-        let mut seen = HashSet::new();
-        loop {
-            let page = self.get_cells(&key, Order::Asc as u64, 256, &cursor)?;
-            let page: Pagination =
-                serde_molecule::from_slice(&page, false).map_err(|_| HostQueryError::Encoding)?;
-            let mut found = None;
-            for cell in &page.objects {
-                let Some(typ) = &cell.output.type_ else {
-                    continue;
-                };
-                let typ = PackedScript::new_builder()
-                    .code_hash(typ.code_hash.pack())
-                    .hash_type(typ.hash_type.into())
-                    .args(typ.args.as_slice().pack())
-                    .build();
-                if matches_type_id(&typ, hash) {
-                    let op = OutPoint::new_builder()
-                        .tx_hash(cell.out_point.tx_hash.pack())
-                        .index(cell.out_point.index.pack())
-                        .build();
-                    if found.replace(op).is_some() {
-                        return Err(HostQueryError::Unavailable);
-                    }
-                }
-            }
-            // A built-in TYPE_ID can have only one live cell.
-            if found.is_some() || page.objects.is_empty() || page.last_cursor.is_empty() {
-                return Ok(found);
-            }
-            if !seen.insert(page.last_cursor.clone()) {
-                return Err(HostQueryError::Unavailable);
-            }
-            cursor = page.last_cursor;
-        }
-    }
-
     /// 2377 — serde_molecule [`TransactionQueryResult`] for `tx_hash` (32 bytes).
     ///
     /// Lets Process guests inspect the transaction that created a cell (e.g.
@@ -193,9 +139,6 @@ impl<T: HostQuery + ?Sized> HostQuery for &T {
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
     }
-    fn find_type_id(&self, hash: &[u8; 32]) -> Result<Option<OutPoint>, HostQueryError> {
-        (**self).find_type_id(hash)
-    }
     fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
         (**self).get_transaction(tx_hash)
     }
@@ -229,9 +172,6 @@ impl<T: HostQuery + ?Sized> HostQuery for Box<T> {
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
     }
-    fn find_type_id(&self, hash: &[u8; 32]) -> Result<Option<OutPoint>, HostQueryError> {
-        (**self).find_type_id(hash)
-    }
     fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
         (**self).get_transaction(tx_hash)
     }
@@ -264,9 +204,6 @@ impl<T: HostQuery + ?Sized> HostQuery for std::sync::Arc<T> {
     }
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         (**self).get_block_hash(number)
-    }
-    fn find_type_id(&self, hash: &[u8; 32]) -> Result<Option<OutPoint>, HostQueryError> {
-        (**self).find_type_id(hash)
     }
     fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {
         (**self).get_transaction(tx_hash)
@@ -557,13 +494,6 @@ impl MockHost {
     }
 }
 
-pub(crate) fn matches_type_id(typ: &PackedScript, hash: &[u8; 32]) -> bool {
-    typ.code_hash().as_slice() == TYPE_ID_CODE_HASH
-        && typ.hash_type().as_slice() == [1]
-        && typ.args().raw_data().len() == 32
-        && typ.calc_script_hash().as_slice() == hash
-}
-
 impl HostQuery for MockHost {
     fn find_cell_by_out_point(&self, out_point: &[u8]) -> Option<Vec<u8>> {
         self.get_cell(out_point)
@@ -615,25 +545,6 @@ impl HostQuery for MockHost {
 
     fn get_block_hash(&self, number: u64) -> Option<[u8; 32]> {
         MockHost::get_block_hash(self, number)
-    }
-
-    fn find_type_id(&self, hash: &[u8; 32]) -> Result<Option<OutPoint>, HostQueryError> {
-        let inner = self.inner.lock().unwrap();
-        let mut found = None;
-        for (op, cell) in &inner.cells {
-            if cell
-                .output
-                .type_()
-                .to_opt()
-                .is_some_and(|typ| matches_type_id(&typ, hash))
-            {
-                let op = OutPoint::from_slice(op).map_err(|_| HostQueryError::Encoding)?;
-                if found.replace(op).is_some() {
-                    return Err(HostQueryError::Unavailable);
-                }
-            }
-        }
-        Ok(found)
     }
 
     fn get_transaction(&self, tx_hash: &[u8]) -> Result<Option<Vec<u8>>, HostQueryError> {

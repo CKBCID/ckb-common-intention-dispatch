@@ -1946,7 +1946,9 @@ fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
     use cid_process_example_calculator::HandleRequest;
     use cid_process_executor::{ExecutorError, MockHost, ProcessExecutor};
 
-    let state = mock_process_state();
+    let mut state = mock_process_state();
+    // Lock-prefix queries order equal locks by block, tx and output index.
+    state.out_point = state.out_point.as_builder().index(5000u32).build();
     let binary = process_example_binary();
     let code_type = process_example_type_script(b"other-deployment-code".to_vec());
     let other_deployment_lock = state
@@ -2054,7 +2056,7 @@ fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
             host.insert_cell_bytes(
                 code_op.as_slice(),
                 code_output.as_slice(),
-                b"unrelated code".to_vec(),
+                vec![0x91; binary.len()],
             )
             .unwrap();
             assert!(matches!(

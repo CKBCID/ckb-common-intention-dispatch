@@ -807,6 +807,9 @@ mod tests {
         last_get_cells_cursor: std::sync::Mutex<Option<Vec<u8>>>,
         last_get_cells_order: std::sync::Mutex<Option<u64>>,
         opaque_cursor: Vec<u8>,
+        fail_on_resume: bool,
+        page_limit: u64,
+        searches: std::sync::Mutex<Vec<SearchKey>>,
     }
 
     impl RecordingHost {
@@ -816,6 +819,9 @@ mod tests {
                 finds: std::sync::atomic::AtomicUsize::new(0),
                 last_get_cells_cursor: std::sync::Mutex::new(None),
                 last_get_cells_order: std::sync::Mutex::new(None),
+                fail_on_resume: false,
+                page_limit: 256,
+                searches: Default::default(),
                 opaque_cursor: vec![
                     0xC0, 0xFF, 0xEE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
                 ],
@@ -856,30 +862,29 @@ mod tests {
         ) -> Result<Vec<u8>, host_query::HostQueryError> {
             *self.last_get_cells_order.lock().unwrap() = Some(order);
             *self.last_get_cells_cursor.lock().unwrap() = Some(last_cursor.to_vec());
-            // When the test drives an opaque cursor (non-empty, non-MockHost),
-            // keep the opaque-cursor probe behavior. Otherwise delegate to
-            // MockHost so assemble can discover the Process state cell.
-            if !last_cursor.is_empty() && last_cursor == self.opaque_cursor.as_slice() {
-                let page = host_query::Pagination {
-                    objects: vec![],
-                    last_cursor: Vec::new(),
-                };
-                return serde_molecule::to_vec(&page, false)
-                    .map_err(|_| host_query::HostQueryError::Encoding);
+            self.searches
+                .lock()
+                .unwrap()
+                .push(serde_molecule::from_slice(search_key, false).unwrap());
+            let offset = if last_cursor.is_empty() {
+                last_cursor
+            } else {
+                if self.fail_on_resume {
+                    return Err(HostQueryError::Encoding);
+                }
+                last_cursor
+                    .strip_prefix(self.opaque_cursor.as_slice())
+                    .ok_or(HostQueryError::InvalidArgs)?
+            };
+            let bytes =
+                self.inner
+                    .get_cells(search_key, order, limit.min(self.page_limit), offset)?;
+            let mut page: Pagination = serde_molecule::from_slice(&bytes, false).unwrap();
+            if !page.last_cursor.is_empty() {
+                page.last_cursor = [self.opaque_cursor.as_slice(), &page.last_cursor].concat();
             }
-            if !last_cursor.is_empty()
-                && last_cursor != self.opaque_cursor.as_slice()
-                && decode_is_opaque(last_cursor)
-            {
-                return Err(host_query::HostQueryError::InvalidArgs);
-            }
-            self.inner.get_cells(search_key, order, limit, last_cursor)
+            Ok(serde_molecule::to_vec(&page, false).unwrap())
         }
-    }
-
-    fn decode_is_opaque(cursor: &[u8]) -> bool {
-        // MockHost accepts 0..=8 LE page offsets; longer cursors are opaque.
-        cursor.len() > 8
     }
 
     fn context_after_handle(
@@ -901,7 +906,7 @@ mod tests {
             return;
         };
         let executor = ProcessExecutor::new(binary.clone());
-        let cells = make_assemble_cells(&binary, 1);
+        let cells = make_assemble_cells(&binary, 4);
         let mock = MockHost::new();
         mock.insert_block_hash(0, [0xAB; 32]);
         for cell in &cells {
@@ -911,8 +916,10 @@ mod tests {
                 cell.data.clone(),
             );
         }
-        // Force the default HostQuery adapter to traverse more than one page
-        // before finding the State. The guest receives only its out point.
+        // Make every matching lock sort before the State.
+        let mut state = HostCell::new(cells[0].output.clone(), vec![]);
+        state.block_number = Some(1);
+        mock.insert_cell_ex(cells[0].out_point.clone(), state);
         for i in 0..300u32 {
             let out_point = OutPoint::new_builder()
                 .tx_hash([0xfe; 32].pack())
@@ -927,7 +934,7 @@ mod tests {
             mock.insert_cell(out_point, output, vec![]);
         }
         // Arc so we can assert recorded finds after assemble moves the host.
-        let host = std::sync::Arc::new(RecordingHost::wrap(mock));
+        let host = std::sync::Arc::new(RecordingHost::wrap(mock.clone()));
         let context = context_after_handle(&executor, &cells[1..]).expect("handle");
         let assembled = executor
             .assemble(&context, host.clone())
@@ -939,11 +946,63 @@ mod tests {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|c| !c.is_empty()));
+            .is_some_and(|c| c.starts_with(&host.opaque_cursor)));
+        assert!(host
+            .searches
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|key| key.script_type == host_query::ScriptType::Lock
+                && key.with_data == Some(false)));
+
+        // RpcHostQuery maps RPC errors to Encoding, including on a later page.
+        let mut failed = RecordingHost::wrap(mock.clone());
+        failed.fail_on_resume = true;
+        assert!(matches!(
+            executor.assemble(&context, failed),
+            Err(ExecutorError::Incompatible(36))
+        ));
+
+        // Even distinct, advancing cursors cannot cause unlimited host calls.
+        let mut tiny = RecordingHost::wrap(mock);
+        tiny.page_limit = 1;
+        let tiny = std::sync::Arc::new(tiny);
+        assert!(matches!(
+            executor.assemble(&context, tiny.clone()),
+            Err(ExecutorError::Incompatible(36))
+        ));
+        assert_eq!(tiny.searches.lock().unwrap().len(), 96);
         assert!(
             host.finds.load(std::sync::atomic::Ordering::SeqCst) >= 2,
             "VM must call find_cell_by_out_point interactively on the custom host"
         );
+    }
+
+    #[test]
+    fn assemble_stops_before_cycle_exhaustion_on_oversized_lock_search() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let cells = make_assemble_cells(&binary, 4);
+        let executor = ProcessExecutor::new(binary);
+        let context = context_after_handle(&executor, &cells[1..]).unwrap();
+        let mock = MockHost::new();
+        for i in 0..4609u32 {
+            let op = OutPoint::new_builder().index(i.pack()).build();
+            let output = cells[0]
+                .output
+                .clone()
+                .as_builder()
+                .type_(Some(type_id_script(&i.to_be_bytes())).pack())
+                .build();
+            mock.insert_cell(op, output, vec![]);
+        }
+        // Budget exhaustion is a host lookup failure, distinct from a
+        // completed search without a State or a VM CyclesExceeded error.
+        assert!(matches!(
+            executor.assemble(&context, mock),
+            Err(ExecutorError::Incompatible(36))
+        ));
     }
 
     #[test]

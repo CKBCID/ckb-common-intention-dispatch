@@ -157,27 +157,40 @@ binary as lock. Assemble and Verify do (via
   `witnesses`. The example guest may leave `cell_deps` empty; the host merges
   submit deps and adjusts fee (see above) before broadcast.
 
-The example looks up the live State by the full `process_type_hash` from the
-Intention. The guest loads the returned out point and verifies the built-in
-TYPE_ID, including its full script hash, before using the State and its data.
-Its lookup cost in VM cycles is independent of the number of TYPE_ID cells.
-The executor's default adapter pages through TYPE_ID cells on the host for
-backends that only expose standard indexer queries. Backends can override
-`HostQuery::find_type_id` to use a script-hash index or a live State already
-resolved by the caller. The hash alone does not provide the script args
-needed for an exact CKB indexer query.
+The example uses the standard `get_cells` syscall (2367). It searches the
+configured Process lock prefix first, then the rebuilt guest's Data1 lock
+prefix. Both searches filter for built-in TYPE_ID cells and omit cell data.
+The guest hashes packed type scripts directly from each page. On a match it
+loads the live output and data by out point and verifies the built-in TYPE_ID,
+32-byte args and full script hash against the Intention's `process_type_hash`.
 
-The State lock must either reference the executing guest's code or match the
-trusted deployment identity configured at build time. Data, Data1 and Data2
-references to the guest work with its actual binary hash. For another Type
-ID deployment, the backend resolves the lock's code cell and checks that its
-data matches the guest binary. The default build also trusts the recorded
-testnet Process code Type ID so it can assemble for that deployment with a
-separately built guest. Set `CID_PROCESS_EXAMPLE_CODE_HASH` (64 hex digits,
-optionally prefixed with `0x`) and `CID_PROCESS_EXAMPLE_HASH_TYPE`
-(`type`, `data`, `data1` or `data2`, default `type`) to pin another trusted
-on-chain code reference when its binary differs from the guest. Unverified
-locks return `ProcessLockMismatch` (42), and host errors abort the round.
+The context contains a hash, without the type script args needed for an exact
+indexer query. For other deployments the guest falls back to TYPE_ID pages,
+skipping locks already searched. This can still scan the whole TYPE_ID index
+for a missing State. All searches in one assembly share limits of 96 indexer
+requests (including retries), 9,600 entries and 4,608 candidate script hashes.
+The guest requests up to 256 entries and halves the page size if the packed
+response exceeds 96 KiB. Exhausting a limit, a stalled cursor or a host error
+returns `HostQueryFailed` (36). A completed search without a State returns
+`ReadFailed` (20). A sufficiently late State can exceed these limits. An
+unbounded population would require an indexed lookup by script hash or
+additional State information from the caller.
+
+The default build trusts the recorded testnet Process code Type ID. To trust
+a different deployment set `CID_PROCESS_EXAMPLE_CODE_HASH` (64 hex digits,
+optionally prefixed with `0x`) and `CID_PROCESS_EXAMPLE_HASH_TYPE` (`type`,
+`data`, `data1` or `data2`, default `type`). This explicit pair bypasses
+binary verification. Other Data, Data1 and Data2 locks must match the actual
+guest data hash. For other Type locks, the guest filters TYPE_ID code cells by
+binary length, verifies the live type script hash and compares the entire
+live code with the guest. Unverified locks return `ProcessLockMismatch` (42).
+
+Use the Process artifact in `build/release` from `make build`. Its Python 3
+packaging step replaces the unused ELF GNU stack header with a read-only
+load segment at 0x200000 covering the complete file. This lets the guest
+read the original bytes, including initial writable data and section headers,
+without a VM extension or a self-referential hash. The raw Cargo artifact
+lacks this mapping and cannot verify alternate deployments.
 
 The guest recreates the Process cell (capacity minus a guest-side fee estimate),
 emits one beneficiary per kept Intention, and attaches one empty witness per
@@ -211,15 +224,6 @@ same catalog through the `HostQuery` trait in `crates/cid-process-executor`.
 | `get_block_hash` | 2347 | block hash by number (tip probe) |
 | `get_cells` | 2367 | indexer search with the requested order and cursor |
 | `get_transaction` | 2377 | CID extension: serde_molecule `TransactionQueryResult` `{ block_number: u64, transaction: Vec<u8> }` for a 32-byte tx hash (`a2` = hash pointer, `a3` = 32), `syscall_load` convention like `get_header`. `transaction` is the packed molecule `Transaction`. Return errno: `0` success, `1` bad args, `2` item missing (unknown / not committed), `5` transient host/RPC failure (guest must abort the SSRI round, not treat as missing). Hosts that do not implement it return missing (`Ok(None)`). |
-
-The example's updated guest also uses these CID extensions. The Rust
-executor implements both. Other SSRI VM hosts must provide them to run the
-updated guest; the method arguments and stored context encoding stay the same.
-
-| Syscall | Number | Purpose |
-|---------|--------|---------|
-| `find_type_id` | 2387 | `syscall_load` with `a2` pointing to a 32-byte full type script hash. Returns a 36-byte packed `OutPoint` for the live built-in TYPE_ID cell, errno 2 if missing, or errno 5 on host failure. |
-| `matches_program` | 2397 | `a0` points to a 32-byte code hash and `a1` is the script hash type. Returns 0 if the code reference resolves to the running guest binary, 2 for a mismatch or missing code, and 5 on host failure. For hash type `type`, resolve a live built-in TYPE_ID code cell and verify its type script hash before hashing its data. |
 
 Host-query split for this interface: `new_context` / `batch` / the no-host
 `handle` helpers use an empty MockHost (no chain queries). Prefer
