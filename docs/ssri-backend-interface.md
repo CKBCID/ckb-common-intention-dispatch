@@ -160,9 +160,11 @@ binary as lock. Assemble and Verify do (via
 The example uses the standard `get_cells` syscall (2367). It searches the
 configured Process lock prefix first, then the rebuilt guest's Data1 lock
 prefix. Both searches filter for built-in TYPE_ID cells and omit cell data.
-The guest hashes packed type scripts directly from each page. On a match it
-loads the live output and data by out point and verifies the built-in TYPE_ID,
-32-byte args and full script hash against the Intention's `process_type_hash`.
+The guest hashes 85-byte packed type scripts directly from each page with a
+single-block implementation of CKB BLAKE2b-256. On a match it loads the live
+output and data by out point and verifies the built-in TYPE_ID, 32-byte args
+and full script hash against the Intention's `process_type_hash`. Live script
+hashes use the standard CKB hasher.
 
 The context contains a hash, without the type script args needed for an exact
 indexer query. For other deployments the guest falls back to TYPE_ID pages,
@@ -199,11 +201,10 @@ and code cell outputs are limited to 96 KiB each. State data is limited to
 32 KiB to leave room for transaction construction. Oversized reads return
 error 36.
 
-These limits are empirical safeguards. With rustc 1.100.1 and clang-18, the
-four-Intention stress test with 9,414 entries and 4,608 hashes used 64.42M
-of 70M cycles for a 159,304-byte testnet binary and 66.08M with the binary
-padded to 192 KiB. Different builds, contexts and page distributions can
-change the margin.
+These limits are empirical safeguards under the 70M cycle cap. Recheck the
+four-Intention stress case on the packaged guest when changing the toolchain
+or lookup logic. VM cycle counts depend on rustc code generation, binary size,
+the assembly context and how the indexer fills its pages.
 
 Offline callers using `ProcessExecutor::assemble_from_cells` can supply just
 State in `host_cells` and Intentions in `feed` for configured locks and

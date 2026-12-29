@@ -6,6 +6,7 @@ mod deposit;
 mod host;
 mod lookup;
 mod ssri;
+mod type_hash;
 mod verify;
 
 pub use deposit::MIN_DEPOSIT_CAPACITY;

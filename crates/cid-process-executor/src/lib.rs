@@ -262,11 +262,36 @@ pub fn process_draft_cell(
 }
 
 #[cfg(test)]
+#[path = "../../../contracts/cid_process_example/src/type_hash.rs"]
+mod example_type_hash;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cid_protocol::{SCRIPT_HASH_TYPE_TYPE, TYPE_ID_CODE_HASH};
     use ckb_types::packed::{Byte32, CellOutput, OutPoint, RawTransaction, Script, Transaction};
     use ckb_types::prelude::{Builder, Entity, Pack, PackVec, Unpack};
+
+    #[test]
+    fn example_candidate_hash_matches_ckb_hash() {
+        for fill in [0, 0xff] {
+            let bytes = [fill; 85];
+            assert_eq!(
+                example_type_hash::candidate_hash(&bytes),
+                ckb_hash::blake2b_256(bytes)
+            );
+        }
+        // Exercise each byte position, including the partial final word.
+        for i in 0..85 {
+            let mut bytes = [0; 85];
+            bytes[i] = 0xff;
+            assert_eq!(
+                example_type_hash::candidate_hash(&bytes),
+                ckb_hash::blake2b_256(bytes),
+                "byte position {i}"
+            );
+        }
+    }
 
     #[test]
     fn test_batch_plan_codec_in_executor_path() {

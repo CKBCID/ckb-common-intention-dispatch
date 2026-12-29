@@ -1,7 +1,7 @@
 //! State discovery using only the standard SSRI indexer and live-cell calls.
 extern crate alloc;
 
-use crate::ProcessError;
+use crate::{type_hash::candidate_hash, ProcessError};
 use alloc::{vec, vec::Vec};
 use cid_protocol::TYPE_ID_CODE_HASH;
 use ckb_ssri_std::{
@@ -132,9 +132,9 @@ impl Lookup {
                 }
                 let typ = field(output, 2, 3)?;
                 // Packed Script table, 32-byte code hash, hash type, Bytes(32).
-                if typ.len() != 85 {
+                let Ok(typ) = typ.try_into() else {
                     continue;
-                }
+                };
                 let op: [u8; 36] = field(cell, 2, 5)?.try_into().map_err(|_| HostQueryFailed)?;
                 // The host may order TYPE_ID cells by position, independently
                 // of args. Only skip actual outpoints from the fallback scan.
@@ -157,7 +157,7 @@ impl Lookup {
                 if self.hashes > MAX_HASHES {
                     return Err(HostQueryFailed);
                 }
-                let digest = ckb_hash::blake2b_256(typ);
+                let digest = candidate_hash(typ);
                 if visited.is_none() {
                     self.candidates.push(Candidate {
                         prefix: digest[..16].try_into().unwrap(),
