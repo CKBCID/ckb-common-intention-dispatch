@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ckb-hash = { version = "1.1.1", default-features = false, features = ["ckb-contract"] }
 ckb-std = "1.1.0"
 ckb-cinnabar-verifier = { workspace = true }
 cid-protocol = { path = "../../protocol" }

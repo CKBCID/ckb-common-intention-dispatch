@@ -1940,3 +1940,161 @@ async fn reject_malformed_process_lock_args() {
         .expect_err("malformed Process lock args must fail");
     assert_eq!(exit(err), ERROR_PROCESS_LOCK_ARGS_INVALID);
 }
+
+#[test]
+fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
+    use cid_process_example_calculator::HandleRequest;
+    use cid_process_executor::{ExecutorError, MockHost, ProcessExecutor};
+
+    let mut state = mock_process_state();
+    // Lock-prefix queries order equal locks by block, tx and output index.
+    state.out_point = state.out_point.as_builder().index(5000u32).build();
+    let binary = process_example_binary();
+    let code_type = process_example_type_script(b"other-deployment-code".to_vec());
+    let other_deployment_lock = state
+        .lock
+        .clone()
+        .as_builder()
+        .code_hash(code_type.calc_script_hash())
+        .hash_type(ScriptHashType::Type)
+        .build();
+    let configured_hash = option_env!("CID_PROCESS_EXAMPLE_CODE_HASH")
+        .unwrap_or("9efaaa094bdbdc463813d26c82021a2bcc2fc9cf886a3c2cfd04612e44c5f16d");
+    let configured_hash = configured_hash
+        .strip_prefix("0x")
+        .unwrap_or(configured_hash);
+    let configured_hash: [u8; 32] = std::array::from_fn(|i| {
+        u8::from_str_radix(&configured_hash[2 * i..2 * i + 2], 16).unwrap()
+    });
+    let configured_hash_type = match option_env!("CID_PROCESS_EXAMPLE_HASH_TYPE") {
+        Some("data") => ScriptHashType::Data,
+        Some("data1") => ScriptHashType::Data1,
+        Some("data2") => ScriptHashType::Data2,
+        _ => ScriptHashType::Type,
+    };
+    let configured_lock = state
+        .lock
+        .clone()
+        .as_builder()
+        .code_hash(configured_hash.pack())
+        .hash_type(configured_hash_type)
+        .build();
+
+    let intention = mock_intention(0, process_example_type_hash(&state.type_script));
+    let output = CellOutput::new_builder()
+        .lock(intention.lock.clone().unwrap())
+        .capacity(intention.capacity)
+        .build();
+    let executor = ProcessExecutor::new(binary.clone());
+    let host = MockHost::new();
+    let empty = executor.new_context().unwrap();
+    assert!(executor.assemble(&empty, host.clone()).unwrap().is_none());
+    let context = executor
+        .handle(&HandleRequest {
+            context: empty,
+            intentions: vec![cid_process_example_calculator::WireIntentionCell {
+                out_point: intention.out_point.as_slice().to_vec(),
+                output: output.as_slice().to_vec(),
+                data: vec![],
+                confirmation_block_number: 0,
+            }],
+        })
+        .unwrap();
+    host.insert_cell_bytes(intention.out_point.as_slice(), output.as_slice(), vec![])
+        .unwrap();
+    let state_output = CellOutput::new_builder()
+        .capacity(state.capacity)
+        .lock(state.lock.clone())
+        .type_(Some(state.type_script.clone()).pack())
+        .build();
+    let code_op = OutPoint::new_builder().tx_hash([0xfc; 32].pack()).build();
+    let code_output = CellOutput::new_builder()
+        .lock(always_success_script(vec![]))
+        .type_(Some(code_type).pack())
+        .build();
+
+    let unrelated_data_lock = state
+        .lock
+        .clone()
+        .as_builder()
+        .code_hash([0x91; 32].pack())
+        .build();
+    for lock in [&configured_lock, &state.lock, &other_deployment_lock] {
+        for index in 0..4380u32 {
+            let op = OutPoint::new_builder()
+                .tx_hash([0xfe; 32].pack())
+                .index(index)
+                .build();
+            // All decoys sort before the target and share its full lock.
+            let decoy = state_output
+                .clone()
+                .as_builder()
+                .lock(lock.clone())
+                .type_(Some(process_example_type_script(index.to_be_bytes().to_vec())).pack())
+                .build();
+            // The alternate code sorts before State, after enough equal-size
+            // candidates to exhaust the hash budget if hashed a second time.
+            let data = if lock == &other_deployment_lock && index < 300 {
+                vec![0; binary.len()]
+            } else {
+                vec![]
+            };
+            host.insert_cell_bytes(op.as_slice(), decoy.as_slice(), data)
+                .unwrap();
+        }
+        if lock == &configured_lock {
+            assert!(matches!(
+                executor.assemble(&context, host.clone()),
+                Err(ExecutorError::Incompatible(20))
+            ));
+        }
+        for rejected_lock in [&unrelated_data_lock, &other_deployment_lock] {
+            let output = state_output
+                .clone()
+                .as_builder()
+                .lock(rejected_lock.clone())
+                .build();
+            host.insert_cell_bytes(
+                state.out_point.as_slice(),
+                output.as_slice(),
+                b"state".to_vec(),
+            )
+            .unwrap();
+            host.insert_cell_bytes(
+                code_op.as_slice(),
+                code_output.as_slice(),
+                vec![0x91; binary.len()],
+            )
+            .unwrap();
+            assert!(matches!(
+                executor.assemble(&context, host.clone()),
+                Err(ExecutorError::Incompatible(42))
+            ));
+        }
+
+        host.insert_cell_bytes(code_op.as_slice(), code_output.as_slice(), binary.clone())
+            .unwrap();
+        let output = state_output.clone().as_builder().lock(lock.clone()).build();
+        host.insert_cell_bytes(
+            state.out_point.as_slice(),
+            output.as_slice(),
+            b"state".to_vec(),
+        )
+        .unwrap();
+        let tx = executor.assemble(&context, host.clone()).unwrap().unwrap();
+        let packed =
+            ckb_cinnabar_calculator::re_exports::ckb_types::packed::Transaction::from_slice(
+                tx.as_molecule_bytes(),
+            )
+            .unwrap();
+        assert_eq!(packed.raw().inputs().len(), 2);
+        assert_eq!(
+            packed.raw().inputs().get(0).unwrap().previous_output(),
+            state.out_point
+        );
+        let recreated = packed.raw().outputs().get(0).unwrap();
+        assert_eq!(recreated.lock(), *lock);
+        assert_eq!(recreated.type_().to_opt(), Some(state.type_script.clone()));
+        assert_eq!(tx.outputs_data[0], b"state");
+    }
+}

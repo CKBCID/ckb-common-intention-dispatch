@@ -12,9 +12,6 @@ use cid_intention_filter::{
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
-use ckb_ssri_std::indexer::{
-    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey,
-};
 use ckb_std::ckb_types::packed::{
     Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
 };
@@ -120,10 +117,7 @@ struct IntentionView {
 
 /// SSRI handler for `Process.assemble`.
 ///
-/// argv[1]: opaque context bytes (hex). Stdout: empty = skip this round;
-/// otherwise a complete molecule `Transaction`. Resolves Process state via
-/// host `get_cells` (TYPE_ID prefix search matched to Intention
-/// `process_type_hash`).
+/// argv[1]: opaque context bytes (hex). Empty stdout skips the round.
 pub fn assemble_handler(
     _src: &SsriSource,
     args: SsriArgs,
@@ -138,8 +132,9 @@ pub fn assemble_handler(
         return Ok(Vec::new());
     }
 
-    // Tip probe so backends exercise header/tip host queries during assemble.
-    let _ = host::block_hash(0);
+    if ctx.intentions.len() > BATCH_MAX as usize {
+        return Err(ProcessError::IncompatibleBatch);
+    }
 
     let mut process_type_hash: Option<[u8; 32]> = None;
     let mut intention_ops = Vec::with_capacity(ctx.intentions.len());
@@ -158,11 +153,6 @@ pub fn assemble_handler(
         }
     }
     let process_type_hash = process_type_hash.ok_or(ProcessError::IncompatibleBatch)?;
-    let count = intention_ops.len() as u32;
-    if count == 0 || count > BATCH_MAX {
-        return Err(ProcessError::IncompatibleBatch);
-    }
-
     let (process_op, process_cell) = find_process_state(process_type_hash)?;
 
     let expected_cid = ProcessLockArgs::decode(&process_cell.output.lock().args().raw_data())
@@ -245,6 +235,7 @@ pub fn assemble_handler(
         .build();
 
     let fee = fee_from_tx_molecule_len(sized.as_slice().len() as u64);
+    drop(sized);
     let process_cap: u64 = process_cell.output.capacity().unpack();
     let occupied = occupied_capacity_shannons(&process_cell.output, process_cell.data.len());
     let recreate_cap = process_cap
@@ -264,7 +255,7 @@ pub fn assemble_handler(
     let mut outputs = Vec::with_capacity(1 + intentions.len());
     let mut outputs_data = Vec::with_capacity(1 + intentions.len());
     outputs.push(recreate);
-    outputs_data.push(process_cell.data.clone());
+    outputs_data.push(process_cell.data);
     push_beneficiaries(&mut outputs, &mut outputs_data, &intentions);
 
     let tx = Transaction::new_builder()
@@ -280,63 +271,40 @@ pub fn assemble_handler(
     Ok(tx.as_slice().to_vec())
 }
 
-fn indexer_script_hash(script: &IndexerScript) -> Result<[u8; 32], ProcessError> {
-    let code_hash =
-        Byte32::from_slice(&script.code_hash).map_err(|_| ProcessError::HostQueryFailed)?;
-    let packed = Script::new_builder()
-        .code_hash(code_hash)
-        .hash_type(script.hash_type)
-        .args(script.args.clone().pack())
-        .build();
-    Ok(packed.calc_script_hash().unpack())
-}
+const PROCESS_CODE_HASH: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/process_code_hash"));
+const PROCESS_HASH_TYPE: u8 = include_bytes!(concat!(env!("OUT_DIR"), "/process_hash_type"))[0];
 
 fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
-    let search_key = SearchKey {
-        script: IndexerScript {
-            code_hash: TYPE_ID_CODE_HASH,
-            hash_type: 1,
+    let mut lookup = crate::lookup::Lookup::default();
+    let op = lookup.state(
+        &process_type_hash,
+        ckb_ssri_std::indexer::Script {
+            code_hash: PROCESS_CODE_HASH,
+            hash_type: PROCESS_HASH_TYPE,
             args: Vec::new(),
         },
-        script_type: ScriptType::Type,
-        script_search_mode: None, // prefix default
-        filter: None,
-        // Metadata only — compare type script from the page before loading data.
-        with_data: Some(false),
-        group_by_transaction: None,
-    };
-    let mut cursor: Vec<u8> = Vec::new();
-    loop {
-        let page = host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
-        // Exhausted indexer pages may return a nonempty cursor such as `0x`.
-        if page.objects.is_empty() {
-            break;
-        }
-        for cell in &page.objects {
-            let Some(typ) = cell.output.type_.as_ref() else {
-                continue;
-            };
-            let hash = indexer_script_hash(typ)?;
-            if hash != process_type_hash {
-                continue;
-            }
-            let op = OutPoint::new_builder()
-                .tx_hash(
-                    Byte32::from_slice(&cell.out_point.tx_hash)
-                        .map_err(|_| ProcessError::HostQueryFailed)?,
-                )
-                .index(cell.out_point.index)
-                .build();
-            // Load live cell (incl. data) only after the type-hash match.
-            let live = host::get_cell_by_out_point(&op)?;
-            return Ok((op, live));
-        }
-        if page.last_cursor.is_empty() || page.last_cursor == cursor {
-            break;
-        }
-        cursor = page.last_cursor;
+    )?;
+    let output = host::live_output(&op)?;
+    let typ = output.type_().to_opt().ok_or(ProcessError::TypeIdInvalid)?;
+    if typ.code_hash().as_slice() != TYPE_ID_CODE_HASH
+        || typ.hash_type().as_slice() != [1]
+        || typ.args().raw_data().len() != 32
+        || typ.calc_script_hash().as_slice() != process_type_hash
+    {
+        return Err(ProcessError::TypeIdInvalid);
     }
-    Err(ProcessError::ReadFailed)
+
+    let lock = output.lock();
+    let code_hash: [u8; 32] = lock.code_hash().unpack();
+    let hash_type = lock.hash_type().into();
+    if (code_hash, hash_type) != (PROCESS_CODE_HASH, PROCESS_HASH_TYPE)
+        && !lookup.matches_program(&code_hash, hash_type)?
+    {
+        return Err(ProcessError::ProcessLockMismatch);
+    }
+    drop(lookup);
+    let data = host::state_data(&op)?;
+    Ok((op, HostCell { output, data }))
 }
 
 fn push_beneficiaries(

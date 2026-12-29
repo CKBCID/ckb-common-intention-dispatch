@@ -4,7 +4,9 @@
 mod classify;
 mod deposit;
 mod host;
+mod lookup;
 mod ssri;
+mod type_hash;
 mod verify;
 
 pub use deposit::MIN_DEPOSIT_CAPACITY;
@@ -23,6 +25,7 @@ const ERROR_UNSUPPORTED_FUNDING_LOCK: i8 = 38;
 const ERROR_DEPOSIT_BELOW_MINIMUM: i8 = 39;
 const ERROR_CID_LOCK_MISMATCH: i8 = 40;
 const ERROR_PROCESS_LOCK_ARGS_INVALID: i8 = 41;
+const ERROR_PROCESS_LOCK_MISMATCH: i8 = 42;
 
 define_errors!(ProcessError, {
     ReadFailed = CUSTOM_ERROR_START,  // 20
@@ -43,6 +46,7 @@ define_errors!(ProcessError, {
     CidLockMismatch = ERROR_CID_LOCK_MISMATCH, // 40
     // Process state lock args malformed / unsupported hash_type.
     ProcessLockArgsInvalid = ERROR_PROCESS_LOCK_ARGS_INVALID, // 41
+    ProcessLockMismatch = ERROR_PROCESS_LOCK_MISMATCH, // 42
 });
 
 #[derive(Default)]

@@ -389,6 +389,7 @@ dependencies = [
  "cid-process-example-policy",
  "cid-protocol",
  "ckb-cinnabar-verifier",
+ "ckb-hash 1.1.1",
  "ckb-ssri-std",
  "ckb-std",
  "serde",
@@ -1095,6 +1096,7 @@ dependencies = [
 name = "ckb_common_intention_dispatcher-tests"
 version = "0.1.0"
 dependencies = [
+ "cid-process-executor",
  "cid_process_example-calculator",
  "ckb-always-success-script",
  "ckb-cinnabar-calculator",
