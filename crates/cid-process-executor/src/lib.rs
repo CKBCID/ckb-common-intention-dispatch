@@ -810,6 +810,7 @@ mod tests {
         last_get_cells_cursor: std::sync::Mutex<Option<Vec<u8>>>,
         last_get_cells_order: std::sync::Mutex<Option<u64>>,
         opaque_cursor: Vec<u8>,
+        chronological: bool,
         fail_on_resume: bool,
         page_limit: u64,
         searches: std::sync::Mutex<Vec<SearchKey>>,
@@ -822,6 +823,7 @@ mod tests {
                 finds: std::sync::atomic::AtomicUsize::new(0),
                 last_get_cells_cursor: std::sync::Mutex::new(None),
                 last_get_cells_order: std::sync::Mutex::new(None),
+                chronological: false,
                 fail_on_resume: false,
                 page_limit: 256,
                 searches: Default::default(),
@@ -883,6 +885,13 @@ mod tests {
                 self.inner
                     .get_cells(search_key, order, limit.min(self.page_limit), offset)?;
             let mut page: Pagination = serde_molecule::from_slice(&bytes, false).unwrap();
+            if self.chronological {
+                // This fixture fits each complete query in a single page.
+                assert_eq!(order, 0);
+                assert!(page.last_cursor.is_empty());
+                page.objects
+                    .sort_by_key(|cell| (cell.block_number, cell.tx_index, cell.out_point.index));
+            }
             if !page.last_cursor.is_empty() {
                 page.last_cursor = [self.opaque_cursor.as_slice(), &page.last_cursor].concat();
             }
@@ -1054,6 +1063,80 @@ mod tests {
     }
 
     #[test]
+    fn live_state_data_is_bounded_and_preserved() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let mut cells = make_assemble_cells(&binary, 4);
+        let executor = ProcessExecutor::new(binary);
+        cells[0].output = cells[0]
+            .output
+            .clone()
+            .as_builder()
+            .capacity(10_000_000_000_000u64.pack())
+            .build();
+        cells[0].data = vec![0xab; 32 * 1024];
+        let tx = executor
+            .assemble_from_cells(&cells[..1], &cells[1..])
+            .unwrap();
+        assert_eq!(tx.outputs_data[0], cells[0].data);
+        cells[0].data.push(0);
+        assert!(matches!(
+            executor.assemble_from_cells(&cells[..1], &cells[1..]),
+            Err(ExecutorError::Incompatible(36))
+        ));
+    }
+
+    #[test]
+    fn alternate_type_code_after_state_in_chronological_order() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let executor = ProcessExecutor::new(binary.clone());
+        let cells = make_assemble_cells(&binary, 1);
+        let context = context_after_handle(&executor, &cells[1..]).unwrap();
+        let mock = MockHost::new();
+        let code_type = type_id_script(&[0x20]);
+        let state = &cells[0];
+        assert!(
+            code_type.args().raw_data() < state.output.type_().to_opt().unwrap().args().raw_data()
+        );
+        let lock = state
+            .output
+            .lock()
+            .as_builder()
+            .code_hash(code_type.calc_script_hash())
+            .hash_type(1u8.into())
+            .build();
+        let mut live = HostCell::new(state.output.clone().as_builder().lock(lock).build(), vec![]);
+        live.block_number = Some(100);
+        mock.insert_cell_ex(state.out_point.clone(), live);
+        let mut code = HostCell::new(
+            CellOutput::new_builder()
+                .type_(Some(code_type).pack())
+                .build(),
+            binary,
+        );
+        code.block_number = Some(200);
+        // Share the State's bucket and output index, but not its full tx hash.
+        let mut tx_hash = [1u8; 32];
+        tx_hash[31] = 2;
+        mock.insert_cell_ex(
+            OutPoint::new_builder().tx_hash(tx_hash.pack()).build(),
+            code,
+        );
+        mock.insert_cell(
+            cells[1].out_point.clone(),
+            cells[1].output.clone(),
+            cells[1].data.clone(),
+        );
+        let mut host = RecordingHost::wrap(mock);
+        host.chronological = true;
+        let tx = executor.assemble(&context, host).unwrap().unwrap();
+        assert_eq!(tx.inputs[0].previous_output(), state.out_point);
+    }
+
+    #[test]
     fn four_intentions_after_oversized_pages_and_overlapping_code_candidates() {
         let Some(binary) = load_process_binary() else {
             return;
@@ -1104,7 +1187,7 @@ mod tests {
         assert_eq!(tx.inputs.len(), 5);
 
         // Move 100 equal-size candidates outside the lock prefix so both
-        // the exhausted lock and the global TYPE_ID range must be skipped.
+        // the exhausted lock and previously visited outpoints must be skipped.
         for i in 200..300u32 {
             let op = OutPoint::new_builder().index(i.pack()).build();
             let output = state
@@ -1137,8 +1220,24 @@ mod tests {
             state.output.clone().as_builder().lock(lock).build(),
             vec![],
         );
-        let tx = executor.assemble(&context, mock).unwrap().unwrap();
+        let tx = executor.assemble(&context, mock.clone()).unwrap().unwrap();
         assert_eq!(tx.inputs.len(), 5);
+        assert_eq!(tx.inputs[0].previous_output(), state.out_point);
+
+        // Exercise a large fallback index too. 4406 decoys now
+        // precede State outside the exhausted lock prefixes.
+        for i in 300..4606u32 {
+            let op = OutPoint::new_builder().index(i.pack()).build();
+            let output = state
+                .output
+                .clone()
+                .as_builder()
+                .lock(Script::default())
+                .type_(Some(type_id_script(&i.to_be_bytes())).pack())
+                .build();
+            mock.insert_cell(op, output, vec![]);
+        }
+        let tx = executor.assemble(&context, mock).unwrap().unwrap();
         assert_eq!(tx.inputs[0].previous_output(), state.out_point);
     }
 

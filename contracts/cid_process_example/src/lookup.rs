@@ -15,6 +15,22 @@ const PAGE: u64 = 256;
 const MAX_REQUESTS: usize = 96;
 const MAX_CELLS: usize = 9_600;
 const MAX_HASHES: usize = 4_608;
+const BUCKETS: usize = 8192;
+const NONE: u16 = u16::MAX;
+
+struct Candidate {
+    prefix: [u8; 16],
+    op: [u8; 36],
+    next: u16,
+}
+
+// Mix the transaction hash with the output index so outputs of the same
+// transaction spread across buckets. Only full outpoint equality is a hit.
+fn bucket(op: &[u8; 36]) -> usize {
+    let tx = u16::from_le_bytes([op[0], op[1]]);
+    let index = u16::from_le_bytes([op[32], op[33]]);
+    usize::from(tx ^ index) % BUCKETS
+}
 
 // Shared across all searches, including oversize retries and code resolution.
 // Reserve cycles for the binary hash, live reads and transaction construction.
@@ -24,10 +40,10 @@ pub struct Lookup {
     cells: usize,
     hashes: usize,
     // A prefix only selects a live-read candidate. Authentication always
-    // checks the full live type hash and binary. 52 * 4608 fits a 256 KiB block.
-    candidates: Vec<([u8; 16], [u8; 36])>,
+    // checks the full live type hash and binary. 54 * 4608 fits a 256 KiB block.
+    candidates: Vec<Candidate>,
     searched: Vec<Script>,
-    through: Option<[u8; 32]>,
+    fallback_start: usize,
     data_hash: Option<[u8; 32]>,
 }
 
@@ -56,9 +72,13 @@ impl Lookup {
         &mut self,
         key: SearchKey,
         hash: &[u8; 32],
-        resolving_code: bool,
+        visited: Option<&[u16]>,
     ) -> Result<Option<OutPoint>, ProcessError> {
-        let mut buf = vec![0; 96 * 1024];
+        let mut comparisons = 0;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(96 * 1024)
+            .map_err(|_| HostQueryFailed)?;
+        buf.resize(96 * 1024, 0);
         let mut cursor = Vec::new();
         let mut limit = PAGE;
         loop {
@@ -92,7 +112,7 @@ impl Lookup {
                 return Err(HostQueryFailed);
             }
             let count = header / 4 - 1;
-            for i in 0..count {
+            'cells: for i in 0..count {
                 self.cells += 1;
                 if self.cells > MAX_CELLS {
                     return Err(HostQueryFailed);
@@ -115,32 +135,40 @@ impl Lookup {
                 if typ.len() != 85 {
                     continue;
                 }
-                // TYPE_ID prefix results are ordered by args. Everything
-                // through the State was cached, including earlier lock scans.
-                let args = &typ[53..];
-                if self
-                    .through
-                    .as_ref()
-                    .is_some_and(|end| args <= end.as_slice())
-                {
-                    continue;
+                let op: [u8; 36] = field(cell, 2, 5)?.try_into().map_err(|_| HostQueryFailed)?;
+                // The host may order TYPE_ID cells by position, independently
+                // of args. Only skip actual outpoints from the fallback scan.
+                if let Some(heads) = visited {
+                    let mut pos = heads[bucket(&op)];
+                    while pos != NONE {
+                        // Bound work even for deliberately colliding outpoints.
+                        comparisons += 1;
+                        if comparisons > 2 * MAX_CELLS {
+                            return Err(HostQueryFailed);
+                        }
+                        let candidate = &self.candidates[pos as usize];
+                        if candidate.op == op {
+                            continue 'cells;
+                        }
+                        pos = candidate.next;
+                    }
                 }
                 self.hashes += 1;
                 if self.hashes > MAX_HASHES {
                     return Err(HostQueryFailed);
                 }
                 let digest = ckb_hash::blake2b_256(typ);
+                if visited.is_none() {
+                    self.candidates.push(Candidate {
+                        prefix: digest[..16].try_into().unwrap(),
+                        op,
+                        next: NONE,
+                    });
+                }
                 if digest == *hash {
-                    if !resolving_code && matches!(key.script_type, ScriptType::Type) {
-                        self.through = Some(args.try_into().unwrap());
-                    }
-                    return OutPoint::from_slice(field(cell, 2, 5)?)
+                    return OutPoint::from_slice(&op)
                         .map(Some)
                         .map_err(|_| HostQueryFailed);
-                }
-                if !resolving_code {
-                    let op = field(cell, 2, 5)?.try_into().map_err(|_| HostQueryFailed)?;
-                    self.candidates.push((digest[..16].try_into().unwrap(), op));
                 }
             }
             if len <= buf.len() / 2 {
@@ -183,7 +211,7 @@ impl Lookup {
                 ..Default::default()
             },
             hash,
-            false,
+            None,
         )?;
         if result.is_none() {
             self.searched.push(lock.clone());
@@ -196,6 +224,7 @@ impl Lookup {
             .try_reserve_exact(MAX_HASHES)
             .map_err(|_| HostQueryFailed)?;
         if let Some(op) = self.by_lock(hash, &lock)? {
+            self.candidates = Vec::new();
             return Ok(op);
         }
         let data1 = Script {
@@ -205,29 +234,42 @@ impl Lookup {
         };
         if data1 != lock {
             if let Some(op) = self.by_lock(hash, &data1)? {
+                self.candidates = Vec::new();
                 return Ok(op);
             }
         }
         // Other Type deployments cannot be derived from a binary hash.
+        self.fallback_start = self.candidates.len();
         let fallback = SearchKey {
             script: type_id(),
             script_type: ScriptType::Type,
             with_data: Some(false),
             ..Default::default()
         };
-        self.scan(fallback, hash, false)?
+        self.scan(fallback, hash, None)?
             .ok_or(ProcessError::ReadFailed)
     }
 
     fn code_cell(&mut self, hash: &[u8; 32], size: u64) -> Result<Option<OutPoint>, ProcessError> {
-        // Release the cache before allocating a page or reading the binary.
-        for (prefix, op) in core::mem::take(&mut self.candidates) {
-            if prefix == hash[..16] {
-                let op = OutPoint::from_slice(&op).map_err(|_| HostQueryFailed)?;
+        for candidate in &self.candidates {
+            if candidate.prefix == hash[..16] {
+                let op = OutPoint::from_slice(&candidate.op).map_err(|_| HostQueryFailed)?;
                 if matches_type(&op, hash)? {
                     return Ok(Some(op));
                 }
             }
+        }
+        // Exhausted lock prefixes are already excluded by scan.
+        let mut heads = vec![NONE; BUCKETS];
+        for (i, candidate) in self
+            .candidates
+            .iter_mut()
+            .enumerate()
+            .skip(self.fallback_start)
+        {
+            let head = &mut heads[bucket(&candidate.op)];
+            candidate.next = *head;
+            *head = i as u16;
         }
         let key = SearchKey {
             script: type_id(),
@@ -239,7 +281,7 @@ impl Lookup {
             with_data: Some(false),
             ..Default::default()
         };
-        if let Some(op) = self.scan(key, hash, true)? {
+        if let Some(op) = self.scan(key, hash, Some(&heads))? {
             if matches_type(&op, hash)? {
                 return Ok(Some(op));
             }
@@ -259,6 +301,7 @@ impl Lookup {
                 let Some(op) = self.code_cell(hash, binary.len() as u64)? else {
                     return Ok(false);
                 };
+                self.candidates = Vec::new();
                 // Bound the live read even when an indexed cell has changed.
                 let mut data = Vec::new();
                 data.try_reserve_exact(binary.len())
@@ -276,8 +319,7 @@ impl Lookup {
 }
 
 fn matches_type(op: &OutPoint, hash: &[u8; 32]) -> Result<bool, ProcessError> {
-    let output = ckb_ssri_std::high_level::find_cell_by_out_point(op.clone())
-        .map_err(|_| HostQueryFailed)?;
+    let output = crate::host::live_output(op)?;
     Ok(output.type_().to_opt().is_some_and(|typ| {
         typ.code_hash().as_slice() == TYPE_ID_CODE_HASH
             && typ.hash_type().as_slice() == [1]

@@ -185,11 +185,25 @@ binary verification. Other Data, Data1 and Data2 locks must match the actual
 guest data hash. For other Type locks the guest caches a 16-byte hash prefix
 and out point for each candidate hashed during State discovery. A prefix
 match only triggers a live read. If the code was not seen, a binary-length
-filtered TYPE_ID query skips exhausted lock prefixes and the ascending
-TYPE_ID args range already covered through the State. This assumes consistent
-indexer ordering across queries. Revisited entries still count toward the
-entry and request limits. The guest verifies the full live TYPE_ID script
-hash and compares the entire live code with the guest in both paths.
+filtered TYPE_ID query skips exhausted lock prefixes and exact outpoints
+already hashed in the fallback search. This works with chronological and
+script-args ordering. A bucket collision requires a full outpoint comparison.
+The guest allows 19,200 comparisons during code lookup before returning
+error 36. Revisited entries still count toward the entry and request limits.
+The guest verifies the full live TYPE_ID script hash and compares the entire
+live code with the guest in both paths.
+
+The guest releases the candidate cache on a configured or Data1 lookup hit,
+before reading the code binary, and before fetching State data. Live State
+and code cell outputs are limited to 96 KiB each. State data is limited to
+32 KiB to leave room for transaction construction. Oversized reads return
+error 36.
+
+These limits are empirical safeguards. With rustc 1.100.1 and clang-18, the
+four-Intention stress test with 9,414 entries and 4,608 hashes used 64.42M
+of 70M cycles for a 159,304-byte testnet binary and 66.08M with the binary
+padded to 192 KiB. Different builds, contexts and page distributions can
+change the margin.
 
 Offline callers using `ProcessExecutor::assemble_from_cells` can supply just
 State in `host_cells` and Intentions in `feed` for configured locks and

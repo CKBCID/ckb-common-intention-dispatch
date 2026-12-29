@@ -235,6 +235,7 @@ pub fn assemble_handler(
         .build();
 
     let fee = fee_from_tx_molecule_len(sized.as_slice().len() as u64);
+    drop(sized);
     let process_cap: u64 = process_cell.output.capacity().unpack();
     let occupied = occupied_capacity_shannons(&process_cell.output, process_cell.data.len());
     let recreate_cap = process_cap
@@ -254,7 +255,7 @@ pub fn assemble_handler(
     let mut outputs = Vec::with_capacity(1 + intentions.len());
     let mut outputs_data = Vec::with_capacity(1 + intentions.len());
     outputs.push(recreate);
-    outputs_data.push(process_cell.data.clone());
+    outputs_data.push(process_cell.data);
     push_beneficiaries(&mut outputs, &mut outputs_data, &intentions);
 
     let tx = Transaction::new_builder()
@@ -283,12 +284,8 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
             args: Vec::new(),
         },
     )?;
-    let live = host::get_cell_by_out_point(&op)?;
-    let typ = live
-        .output
-        .type_()
-        .to_opt()
-        .ok_or(ProcessError::TypeIdInvalid)?;
+    let output = host::live_output(&op)?;
+    let typ = output.type_().to_opt().ok_or(ProcessError::TypeIdInvalid)?;
     if typ.code_hash().as_slice() != TYPE_ID_CODE_HASH
         || typ.hash_type().as_slice() != [1]
         || typ.args().raw_data().len() != 32
@@ -297,7 +294,7 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
         return Err(ProcessError::TypeIdInvalid);
     }
 
-    let lock = live.output.lock();
+    let lock = output.lock();
     let code_hash: [u8; 32] = lock.code_hash().unpack();
     let hash_type = lock.hash_type().into();
     if (code_hash, hash_type) != (PROCESS_CODE_HASH, PROCESS_HASH_TYPE)
@@ -305,7 +302,9 @@ fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell
     {
         return Err(ProcessError::ProcessLockMismatch);
     }
-    Ok((op, live))
+    drop(lookup);
+    let data = host::state_data(&op)?;
+    Ok((op, HostCell { output, data }))
 }
 
 fn push_beneficiaries(
