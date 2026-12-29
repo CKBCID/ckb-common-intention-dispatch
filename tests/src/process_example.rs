@@ -1940,3 +1940,109 @@ async fn reject_malformed_process_lock_args() {
         .expect_err("malformed Process lock args must fail");
     assert_eq!(exit(err), ERROR_PROCESS_LOCK_ARGS_INVALID);
 }
+
+#[test]
+fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
+    use cid_process_example_calculator::HandleRequest;
+    use cid_process_executor::{ExecutorError, MockHost, ProcessExecutor};
+
+    let mut state = mock_process_state();
+    let hash = option_env!("CID_PROCESS_EXAMPLE_CODE_HASH")
+        .unwrap_or("9efaaa094bdbdc463813d26c82021a2bcc2fc9cf886a3c2cfd04612e44c5f16d");
+    let hash = hash.strip_prefix("0x").unwrap_or(hash);
+    let code_hash: [u8; 32] =
+        std::array::from_fn(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap());
+    let hash_type = match option_env!("CID_PROCESS_EXAMPLE_HASH_TYPE") {
+        Some("data") => ScriptHashType::Data,
+        Some("data1") => ScriptHashType::Data1,
+        Some("data2") => ScriptHashType::Data2,
+        _ => ScriptHashType::Type,
+    };
+    state.lock = state
+        .lock
+        .as_builder()
+        .code_hash(code_hash.pack())
+        .hash_type(hash_type)
+        .build();
+
+    let intention = mock_intention(0, process_example_type_hash(&state.type_script));
+    let output = CellOutput::new_builder()
+        .lock(intention.lock.clone().unwrap())
+        .capacity(intention.capacity)
+        .build();
+    let executor = ProcessExecutor::new(process_example_binary());
+    let host = MockHost::new();
+    let empty = executor.new_context().unwrap();
+    assert!(executor.assemble(&empty, host.clone()).unwrap().is_none());
+    let context = executor
+        .handle(&HandleRequest {
+            context: empty,
+            intentions: vec![cid_process_example_calculator::WireIntentionCell {
+                out_point: intention.out_point.as_slice().to_vec(),
+                output: output.as_slice().to_vec(),
+                data: vec![],
+                confirmation_block_number: 0,
+            }],
+        })
+        .unwrap();
+    host.insert_cell_bytes(intention.out_point.as_slice(), output.as_slice(), vec![])
+        .unwrap();
+    let state_output = CellOutput::new_builder()
+        .capacity(state.capacity)
+        .lock(state.lock.clone())
+        .type_(Some(state.type_script.clone()).pack())
+        .build();
+    for index in 0..4380u32 {
+        let op = OutPoint::new_builder()
+            .tx_hash([0xfe; 32].pack())
+            .index(index)
+            .build();
+        // All TYPE_ID args sort before the target. Some share the Process
+        // lock, so the lock query itself must also page past decoys.
+        let lock = if index < 20 {
+            state
+                .lock
+                .clone()
+                .as_builder()
+                .args(state.lock.args().raw_data()[..33].pack())
+                .build()
+        } else {
+            always_success_script(vec![])
+        };
+        let decoy = state_output
+            .clone()
+            .as_builder()
+            .lock(lock)
+            .type_(Some(process_example_type_script(index.to_be_bytes().to_vec())).pack())
+            .build();
+        host.insert_cell_bytes(op.as_slice(), decoy.as_slice(), vec![])
+            .unwrap();
+    }
+    assert!(matches!(
+        executor.assemble(&context, host.clone()),
+        Err(ExecutorError::Incompatible(20))
+    ));
+    host.insert_cell_bytes(
+        state.out_point.as_slice(),
+        state_output.as_slice(),
+        b"state".to_vec(),
+    )
+    .unwrap();
+    let tx = executor.assemble(&context, host).unwrap().unwrap();
+    let packed = ckb_cinnabar_calculator::re_exports::ckb_types::packed::Transaction::from_slice(
+        tx.as_molecule_bytes(),
+    )
+    .unwrap();
+    assert_eq!(packed.raw().inputs().len(), 2);
+    assert_eq!(
+        packed
+            .raw()
+            .inputs()
+            .get(0)
+            .unwrap()
+            .previous_output()
+            .as_slice(),
+        state.out_point.as_slice()
+    );
+    assert_eq!(tx.outputs_data[0], b"state");
+}

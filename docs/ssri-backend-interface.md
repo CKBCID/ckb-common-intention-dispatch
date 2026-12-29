@@ -157,10 +157,21 @@ binary as lock. Assemble and Verify do (via
   `witnesses`. The example guest may leave `cell_deps` empty; the host merges
   submit deps and adjusts fee (see above) before broadcast.
 
-Guest resolution uses host-query syscalls (below). The example Process finds
-its state cell via `get_cells` (TYPE_ID prefix search: compare each page cell’s
-type script hash to Intention `process_type_hash`, then load the matched live
-cell), recreates the Process cell (capacity minus a guest-side fee estimate),
+The example queries the indexer by Process lock code hash and hash type,
+with a built-in TYPE_ID filter. It compares each candidate's type script hash
+with the Intention's `process_type_hash` and loads the matching live cell and
+its data. The guest has no `load_script` in SSRI mode, so the example defaults
+to the deployed testnet code Type ID. Set `CID_PROCESS_EXAMPLE_CODE_HASH` at
+build time for another deployment. Set `CID_PROCESS_EXAMPLE_HASH_TYPE` to
+`data`, `data1` or `data2` when the configured hash refers to the data of an
+already-built on-chain code cell. The default is `type`.
+
+The example also checks a single 16-cell TYPE_ID page if the lock query finds
+no match. This supports offline Data1 fixtures whose code hash changes with
+the binary. Data-hash states outside that page require the configured lock
+query to find them.
+
+The guest recreates the Process cell (capacity minus a guest-side fee estimate),
 emits one beneficiary per kept Intention, and attaches one empty witness per
 input. After host dep merge, fee must match the **final** molecule length
 (`serialized_size_in_block = molecule_len + 4`). If fee would drop the state

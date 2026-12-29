@@ -13,7 +13,7 @@ use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
 use ckb_ssri_std::indexer::{
-    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey,
+    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey, SearchKeyFilter,
 };
 use ckb_std::ckb_types::packed::{
     Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
@@ -120,10 +120,7 @@ struct IntentionView {
 
 /// SSRI handler for `Process.assemble`.
 ///
-/// argv[1]: opaque context bytes (hex). Stdout: empty = skip this round;
-/// otherwise a complete molecule `Transaction`. Resolves Process state via
-/// host `get_cells` (TYPE_ID prefix search matched to Intention
-/// `process_type_hash`).
+/// argv[1]: opaque context bytes (hex). Empty stdout skips the round.
 pub fn assemble_handler(
     _src: &SsriSource,
     args: SsriArgs,
@@ -138,8 +135,9 @@ pub fn assemble_handler(
         return Ok(Vec::new());
     }
 
-    // Tip probe so backends exercise header/tip host queries during assemble.
-    let _ = host::block_hash(0);
+    if ctx.intentions.len() > BATCH_MAX as usize {
+        return Err(ProcessError::IncompatibleBatch);
+    }
 
     let mut process_type_hash: Option<[u8; 32]> = None;
     let mut intention_ops = Vec::with_capacity(ctx.intentions.len());
@@ -158,11 +156,6 @@ pub fn assemble_handler(
         }
     }
     let process_type_hash = process_type_hash.ok_or(ProcessError::IncompatibleBatch)?;
-    let count = intention_ops.len() as u32;
-    if count == 0 || count > BATCH_MAX {
-        return Err(ProcessError::IncompatibleBatch);
-    }
-
     let (process_op, process_cell) = find_process_state(process_type_hash)?;
 
     let expected_cid = ProcessLockArgs::decode(&process_cell.output.lock().args().raw_data())
@@ -280,63 +273,109 @@ pub fn assemble_handler(
     Ok(tx.as_slice().to_vec())
 }
 
-fn indexer_script_hash(script: &IndexerScript) -> Result<[u8; 32], ProcessError> {
-    let code_hash =
-        Byte32::from_slice(&script.code_hash).map_err(|_| ProcessError::HostQueryFailed)?;
-    let packed = Script::new_builder()
-        .code_hash(code_hash)
-        .hash_type(script.hash_type)
-        .args(script.args.clone().pack())
-        .build();
-    Ok(packed.calc_script_hash().unpack())
-}
+const PROCESS_CODE_HASH: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/process_code_hash"));
+const PROCESS_HASH_TYPE: u8 = include_bytes!(concat!(env!("OUT_DIR"), "/process_hash_type"))[0];
 
 fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
-    let search_key = SearchKey {
+    let _ = host::block_hash(0);
+    let type_prefix = IndexerScript {
+        code_hash: TYPE_ID_CODE_HASH,
+        hash_type: 1,
+        args: Vec::new(),
+    };
+    let key = SearchKey {
         script: IndexerScript {
-            code_hash: TYPE_ID_CODE_HASH,
-            hash_type: 1,
+            code_hash: PROCESS_CODE_HASH,
+            hash_type: PROCESS_HASH_TYPE,
             args: Vec::new(),
         },
-        script_type: ScriptType::Type,
-        script_search_mode: None, // prefix default
-        filter: None,
-        // Metadata only — compare type script from the page before loading data.
+        script_type: ScriptType::Lock,
+        filter: Some(SearchKeyFilter {
+            script: Some(type_prefix.clone()),
+            script_len_range: Some([65, 66]),
+            ..Default::default()
+        }),
         with_data: Some(false),
-        group_by_transaction: None,
+        ..Default::default()
     };
-    let mut cursor: Vec<u8> = Vec::new();
+    let mut cursor = Vec::new();
     loop {
-        let page = host::get_cells_by_search_key(&search_key, IndexerOrder::Asc, 16, &cursor)?;
-        // Exhausted indexer pages may return a nonempty cursor such as `0x`.
-        if page.objects.is_empty() {
+        let page = host::get_cells_by_search_key(&key, IndexerOrder::Asc, 16, &cursor)?;
+        if let Some(state) = match_state(&page, process_type_hash, |lock| {
+            lock.code_hash == PROCESS_CODE_HASH && lock.hash_type == PROCESS_HASH_TYPE
+        })? {
+            return Ok(state);
+        }
+        if page.objects.is_empty() || page.last_cursor.is_empty() {
             break;
         }
-        for cell in &page.objects {
-            let Some(typ) = cell.output.type_.as_ref() else {
-                continue;
-            };
-            let hash = indexer_script_hash(typ)?;
-            if hash != process_type_hash {
-                continue;
-            }
-            let op = OutPoint::new_builder()
-                .tx_hash(
-                    Byte32::from_slice(&cell.out_point.tx_hash)
-                        .map_err(|_| ProcessError::HostQueryFailed)?,
-                )
-                .index(cell.out_point.index)
-                .build();
-            // Load live cell (incl. data) only after the type-hash match.
-            let live = host::get_cell_by_out_point(&op)?;
-            return Ok((op, live));
-        }
-        if page.last_cursor.is_empty() || page.last_cursor == cursor {
-            break;
+        if page.last_cursor == cursor {
+            return Err(ProcessError::HostQueryFailed);
         }
         cursor = page.last_cursor;
     }
-    Err(ProcessError::ReadFailed)
+
+    // Existing offline fixtures reference the running binary by data hash.
+    // Its hash cannot be embedded in itself. Allow one page for legacy
+    // data-hash locks. Deployments can configure their lock for indexed lookup.
+    let legacy_key = SearchKey {
+        script: type_prefix,
+        script_type: ScriptType::Type,
+        with_data: Some(false),
+        ..Default::default()
+    };
+    let page = host::get_cells_by_search_key(&legacy_key, IndexerOrder::Asc, 16, &[])?;
+    match_state(&page, process_type_hash, |lock| {
+        matches!(lock.hash_type, 0 | 2 | 4)
+    })?
+    .ok_or(ProcessError::ReadFailed)
+}
+
+fn match_state(
+    page: &ckb_ssri_std::indexer::Pagination,
+    process_type_hash: [u8; 32],
+    lock_matches: impl Fn(&IndexerScript) -> bool,
+) -> Result<Option<(OutPoint, HostCell)>, ProcessError> {
+    let mut found = None;
+    for cell in &page.objects {
+        let Some(typ) = cell.output.type_.as_ref() else {
+            continue;
+        };
+        if typ.code_hash != TYPE_ID_CODE_HASH
+            || typ.hash_type != 1
+            || typ.args.len() != 32
+            || !lock_matches(&cell.output.lock)
+        {
+            continue;
+        }
+        let expected = Script::new_builder()
+            .code_hash(typ.code_hash.pack())
+            .hash_type(typ.hash_type)
+            .args(typ.args.clone().pack())
+            .build();
+        if expected.calc_script_hash().as_slice() != process_type_hash {
+            continue;
+        }
+        if found.is_some() {
+            return Err(ProcessError::ReadFailed);
+        }
+        found = Some((cell, expected));
+    }
+    // Consensus guarantees at most one live output for this TYPE_ID.
+    let Some((cell, expected)) = found else {
+        return Ok(None);
+    };
+    let op = OutPoint::new_builder()
+        .tx_hash(cell.out_point.tx_hash.pack())
+        .index(cell.out_point.index)
+        .build();
+    let live = host::get_cell_by_out_point(&op)?;
+    if live.output.type_().to_opt().as_ref() != Some(&expected)
+        || IndexerScript::from(live.output.lock()) != cell.output.lock
+    {
+        return Err(ProcessError::TypeIdInvalid);
+    }
+    Ok(Some((op, live)))
 }
 
 fn push_beneficiaries(
