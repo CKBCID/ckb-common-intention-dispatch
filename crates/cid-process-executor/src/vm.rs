@@ -1,6 +1,7 @@
-use crate::host_query::{HostQuery, HostQueryError, MockHost};
+use crate::host_query::{matches_type_id, HostQuery, HostQueryError, MockHost};
 use crate::{ExecutorError, CUSTOM_ERROR_START};
 use ckb_hash::blake2b_256;
+use ckb_types::{packed::CellOutput, prelude::*};
 use ckb_vm::cost_model::estimate_cycles;
 use ckb_vm::registers::{A0, A1, A2, A3, A4, A5, A6, A7};
 use ckb_vm::{
@@ -42,6 +43,8 @@ const SYS_GET_BLOCK_HASH: u64 = 2347;
 const SYS_GET_CELLS: u64 = 2367;
 /// CID extension (not in ckb-ssri-std): packed molecule Transaction by tx hash.
 const SYS_GET_TRANSACTION: u64 = 2377;
+const SYS_FIND_TYPE_ID: u64 = 2387;
+const SYS_MATCH_PROGRAM: u64 = 2397;
 
 /// CKB syscall errno for syscall_load results.
 const ERRNO_OK: u64 = 0;
@@ -64,10 +67,11 @@ struct SsriSyscalls<H: HostQuery> {
     pipes: Arc<Mutex<HashMap<u64, Pipe>>>,
     next_fd: Arc<Mutex<u64>>,
     host: H,
+    program_hash: [u8; 32],
 }
 
 impl<H: HostQuery> SsriSyscalls<H> {
-    fn new(input: Vec<u8>, host: H) -> Self {
+    fn new(input: Vec<u8>, host: H, binary: &[u8]) -> Self {
         Self {
             input: Arc::new(Mutex::new(input)),
             output: Arc::new(Mutex::new(Vec::new())),
@@ -75,6 +79,37 @@ impl<H: HostQuery> SsriSyscalls<H> {
             pipes: Arc::new(Mutex::new(HashMap::new())),
             next_fd: Arc::new(Mutex::new(3)), // Start at fd 3 (0=stdin, 1=stdout, 2=stderr)
             host,
+            program_hash: blake2b_256(binary),
+        }
+    }
+
+    fn matches_program(&self, hash: &[u8; 32], hash_type: u64) -> Result<bool, HostQueryError> {
+        match hash_type {
+            0 | 2 | 4 => Ok(hash == &self.program_hash),
+            1 => {
+                let Some(op) = self.host.find_type_id(hash)? else {
+                    return Ok(false);
+                };
+                let output = self
+                    .host
+                    .find_cell_by_out_point(op.as_slice())
+                    .ok_or(HostQueryError::Unavailable)?;
+                let output =
+                    CellOutput::from_slice(&output).map_err(|_| HostQueryError::Encoding)?;
+                if !output
+                    .type_()
+                    .to_opt()
+                    .is_some_and(|typ| matches_type_id(&typ, hash))
+                {
+                    return Err(HostQueryError::Unavailable);
+                }
+                let data = self
+                    .host
+                    .find_cell_data_by_out_point(op.as_slice())
+                    .ok_or(HostQueryError::Unavailable)?;
+                Ok(blake2b_256(data) == self.program_hash)
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -356,6 +391,29 @@ impl<Mac: SupportMachine, H: HostQuery + Send> Syscalls<Mac> for SsriSyscalls<H>
                 }
                 Ok(true)
             }
+            SYS_FIND_TYPE_ID => {
+                let ptr = machine.registers()[A2].to_u64();
+                let bytes = machine.memory_mut().load_bytes(ptr, 32)?;
+                let hash = bytes.as_ref().try_into().unwrap();
+                match self.host.find_type_id(hash) {
+                    Ok(op) => serve_load(machine, op.as_ref().map(Entity::as_slice))?,
+                    Err(_) => machine.set_register(A0, Mac::REG::from_u64(ERRNO_FAILURE)),
+                }
+                Ok(true)
+            }
+            SYS_MATCH_PROGRAM => {
+                let ptr = machine.registers()[A0].to_u64();
+                let hash_type = machine.registers()[A1].to_u64();
+                let bytes = machine.memory_mut().load_bytes(ptr, 32)?;
+                let hash = bytes.as_ref().try_into().unwrap();
+                let errno = match self.matches_program(hash, hash_type) {
+                    Ok(true) => ERRNO_OK,
+                    Ok(false) => ERRNO_ITEM_MISSING,
+                    Err(_) => ERRNO_FAILURE,
+                };
+                machine.set_register(A0, Mac::REG::from_u64(errno));
+                Ok(true)
+            }
             SYS_GET_HEADER_BY_NUMBER => {
                 let number = machine.registers()[A3].to_u64();
                 let data = self.host.get_header_by_number(number);
@@ -507,7 +565,7 @@ pub fn call_ssri_method_with_argv_cycles_stdin<H: HostQuery + Send + 'static>(
     host: H,
     max_cycles: u64,
 ) -> Result<Vec<u8>, ExecutorError> {
-    let syscalls = SsriSyscalls::new(stdin.to_vec(), host);
+    let syscalls = SsriSyscalls::new(stdin.to_vec(), host, binary);
     let output_handle = syscalls.output.clone();
     let exit_handle = syscalls.exit_code.clone();
 
@@ -578,7 +636,7 @@ pub fn call_ssri_method_with_cycles<H: HostQuery + Send + 'static>(
     host: H,
     max_cycles: u64,
 ) -> Result<Vec<u8>, ExecutorError> {
-    let syscalls = SsriSyscalls::new(input.to_vec(), host);
+    let syscalls = SsriSyscalls::new(input.to_vec(), host, binary);
     let output_handle = syscalls.output.clone();
     let exit_handle = syscalls.exit_code.clone();
 
@@ -647,7 +705,7 @@ pub fn invoke_sys_get_cells_for_test<H: HostQuery + Send>(
     const CURSOR_ADDR: u64 = 0x13_0000;
     const RESP_CAP: usize = 64 * 1024;
 
-    let mut syscalls = SsriSyscalls::new(Vec::new(), host);
+    let mut syscalls = SsriSyscalls::new(Vec::new(), host, &[]);
     let isa = ISA_IMC | ISA_A | ISA_B | ISA_MOP;
     let mut machine =
         DefaultCoreMachine::<u64, SparseMemory<u64>>::new(isa, SSRI_VM_VERSION as u32, MAX_CYCLES);

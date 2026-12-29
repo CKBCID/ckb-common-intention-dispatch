@@ -858,7 +858,16 @@ mod tests {
         let process = ProcessStateCell {
             out_point: fake_outpoint(),
             lock: Script::new_builder()
-                .code_hash([0xAA; 32].pack())
+                .code_hash(
+                    load_process_binary(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../build/release"
+                    ))
+                    .map_or_else(
+                        |_| [0xAA; 32].pack(),
+                        |binary| CellOutput::calc_data_hash(&binary),
+                    ),
+                )
                 .hash_type(ScriptHashType::Data1)
                 .args(sample_process_lock_args().pack())
                 .build(),

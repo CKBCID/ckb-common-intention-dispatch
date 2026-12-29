@@ -538,31 +538,30 @@ mod tests {
             .build()
     }
 
-    fn process_lock_script() -> Script {
-        // Intention draft cells use code_hash=[0xC1;32], hash_type=type.
+    fn process_lock_script(binary: &[u8]) -> Script {
         // ProcessLockArgs: cid_code_hash[32] || cid_hash_type[1] || salt.
         let mut args = Vec::with_capacity(34);
         args.extend_from_slice(&TEST_CID_CODE_HASH);
         args.push(TEST_CID_HASH_TYPE);
         args.push(0x01);
         Script::new_builder()
-            .code_hash(Byte32::from_slice(&[0xAA; 32]).unwrap())
+            .code_hash(CellOutput::calc_data_hash(binary))
             .hash_type(2u8.into())
             .args(args.pack())
             .build()
     }
 
-    fn make_assemble_cells(n: usize) -> Vec<DraftCell> {
+    fn make_assemble_cells(binary: &[u8], n: usize) -> Vec<DraftCell> {
         let type_id = type_id_script(b"process-type-id-v0");
         let pth: [u8; 32] = type_id.calc_script_hash().unpack();
         let mut cells = Vec::new();
-        // Process state cell — assemble finds TYPE_ID typed non-CID cell.
+        // Process state cell, locked by the binary under test.
         cells.push(process_draft_cell(
             OutPoint::new_builder()
                 .tx_hash(Byte32::from_slice(&[0x01; 32]).unwrap())
                 .index(0u32.pack())
                 .build(),
-            process_lock_script(),
+            process_lock_script(binary),
             type_id,
             200_000_000_000,
             vec![],
@@ -595,7 +594,7 @@ mod tests {
 
     #[test]
     fn wire_intentions_carries_confirmation_height() {
-        let cells = make_assemble_cells(2);
+        let cells = make_assemble_cells(&[], 2);
         let wire = wire_intentions(&cells[1..]);
         assert_eq!(wire.len(), 2);
         assert_eq!(
@@ -632,7 +631,7 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
+        let executor = ProcessExecutor::new(binary.clone());
 
         // Empty intentions → assemble returns none → convenience errors
         let result = executor.assemble_from_cells(&[], &[]);
@@ -643,7 +642,7 @@ mod tests {
         );
 
         // Count=5 (> max_intentions): reject before handle (no silent truncate).
-        let cells = make_assemble_cells(5);
+        let cells = make_assemble_cells(&binary, 5);
         let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);
         assert!(
             matches!(result, Err(ExecutorError::InvalidResponse(ref msg)) if msg.contains("max_intentions")),
@@ -652,7 +651,7 @@ mod tests {
         );
 
         // Count=1 (valid)
-        let cells = make_assemble_cells(1);
+        let cells = make_assemble_cells(&binary, 1);
         let result = executor.assemble_from_cells(&cells[..1], &cells[1..]);
         assert!(result.is_ok(), "should accept count=1: {:?}", result);
     }
@@ -662,8 +661,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let mut cells = make_assemble_cells(3);
+        let executor = ProcessExecutor::new(binary.clone());
+        let mut cells = make_assemble_cells(&binary, 3);
         cells[3].output = cells[1].output.clone();
         let assembled = executor
             .assemble_from_cells(&cells[..1], &cells[1..])
@@ -680,8 +679,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let cells = make_assemble_cells(2);
+        let executor = ProcessExecutor::new(binary.clone());
+        let cells = make_assemble_cells(&binary, 2);
         let assembled = executor
             .assemble_from_cells(&cells[..1], &cells[1..])
             .expect("assemble complete tx");
@@ -706,8 +705,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let cells = make_assemble_cells(1);
+        let executor = ProcessExecutor::new(binary.clone());
+        let cells = make_assemble_cells(&binary, 1);
         let process_cap_in: u64 = cells[0].output.capacity().unpack();
         let assembled = executor
             .assemble_from_cells(&cells[..1], &cells[1..])
@@ -731,7 +730,7 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
+        let executor = ProcessExecutor::new(binary.clone());
         let type_id = type_id_script(b"process-type-id-v0");
         let pth: [u8; 32] = type_id.calc_script_hash().unpack();
         let beneficiary = CidScript {
@@ -753,7 +752,7 @@ mod tests {
                     .tx_hash(Byte32::from_slice(&[0x01; 32]).unwrap())
                     .index(0u32.pack())
                     .build(),
-                process_lock_script(),
+                process_lock_script(&binary),
                 type_id,
                 200_000_000_000,
                 vec![],
@@ -901,8 +900,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let cells = make_assemble_cells(1);
+        let executor = ProcessExecutor::new(binary.clone());
+        let cells = make_assemble_cells(&binary, 1);
         let mock = MockHost::new();
         mock.insert_block_hash(0, [0xAB; 32]);
         for cell in &cells {
@@ -912,6 +911,21 @@ mod tests {
                 cell.data.clone(),
             );
         }
+        // Force the default HostQuery adapter to traverse more than one page
+        // before finding the State. The guest receives only its out point.
+        for i in 0..300u32 {
+            let out_point = OutPoint::new_builder()
+                .tx_hash([0xfe; 32].pack())
+                .index(i.pack())
+                .build();
+            let output = cells[0]
+                .output
+                .clone()
+                .as_builder()
+                .type_(Some(type_id_script(&i.to_be_bytes())).pack())
+                .build();
+            mock.insert_cell(out_point, output, vec![]);
+        }
         // Arc so we can assert recorded finds after assemble moves the host.
         let host = std::sync::Arc::new(RecordingHost::wrap(mock));
         let context = context_after_handle(&executor, &cells[1..]).expect("handle");
@@ -919,7 +933,13 @@ mod tests {
             .assemble(&context, host.clone())
             .expect("assemble with Arc custom HostQuery")
             .expect("assemble should return a tx");
-        assert!(!assembled.outputs.is_empty());
+        assert_eq!(assembled.inputs[0].previous_output(), cells[0].out_point);
+        assert!(host
+            .last_get_cells_cursor
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| !c.is_empty()));
         assert!(
             host.finds.load(std::sync::atomic::Ordering::SeqCst) >= 2,
             "VM must call find_cell_by_out_point interactively on the custom host"
@@ -988,8 +1008,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let mut cells = make_assemble_cells(4);
+        let executor = ProcessExecutor::new(binary.clone());
+        let mut cells = make_assemble_cells(&binary, 4);
         let funding = process_draft_cell(
             OutPoint::new_builder().tx_hash([0xFE; 32].pack()).build(),
             // CID-shaped args on an unrelated lock must not count against max.
@@ -1012,8 +1032,8 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
-        let cells = make_assemble_cells(1);
+        let executor = ProcessExecutor::new(binary.clone());
+        let cells = make_assemble_cells(&binary, 1);
         let assembled = executor
             .assemble_from_cells(&cells[..1], &cells[1..])
             .expect("assemble");
@@ -1028,7 +1048,7 @@ mod tests {
         let Some(binary) = load_process_binary() else {
             return;
         };
-        let executor = ProcessExecutor::new(binary);
+        let executor = ProcessExecutor::new(binary.clone());
         let type_id = type_id_script(b"process-type-id-v0");
         let pth: [u8; 32] = type_id.calc_script_hash().unpack();
         let payload = cid_protocol::Payload::from_script(&cid_protocol::Script {
@@ -1042,7 +1062,7 @@ mod tests {
             .unwrap();
         // Mirror Process guest occupied formula: pin capacity exactly at floor
         // so any nonzero fee leaves recreate below occupied.
-        let process_lock = process_lock_script();
+        let process_lock = process_lock_script(&binary);
         let occupied_bytes = 8
             + 32
             + 1

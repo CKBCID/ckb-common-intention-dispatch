@@ -6,11 +6,14 @@ const TESTNET_PROCESS_CODE_HASH: &str =
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CID_PROCESS_EXAMPLE_CODE_HASH");
-    let hash = env::var("CID_PROCESS_EXAMPLE_CODE_HASH")
-        .unwrap_or_else(|_| TESTNET_PROCESS_CODE_HASH.to_owned());
+    let hash = match env::var("CID_PROCESS_EXAMPLE_CODE_HASH") {
+        Ok(hash) => hash,
+        Err(env::VarError::NotPresent) => TESTNET_PROCESS_CODE_HASH.to_owned(),
+        Err(env::VarError::NotUnicode(_)) => panic!("Process code hash must be Unicode"),
+    };
     let hex = hash.strip_prefix("0x").unwrap_or(&hash);
     assert!(
-        hex.len() == 64 && hex.is_ascii(),
+        hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "expected a 32-byte Process code hash"
     );
     let bytes = std::array::from_fn::<_, 32, _>(|i| {

@@ -12,9 +12,6 @@ use cid_intention_filter::{
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
-use ckb_ssri_std::indexer::{
-    Order as IndexerOrder, Script as IndexerScript, ScriptType, SearchKey, SearchKeyFilter,
-};
 use ckb_std::ckb_types::packed::{
     Byte32, Bytes, CellInput, CellOutput, OutPoint, RawTransaction, Script, Transaction,
 };
@@ -277,105 +274,30 @@ const PROCESS_CODE_HASH: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/p
 const PROCESS_HASH_TYPE: u8 = include_bytes!(concat!(env!("OUT_DIR"), "/process_hash_type"))[0];
 
 fn find_process_state(process_type_hash: [u8; 32]) -> Result<(OutPoint, HostCell), ProcessError> {
-    let _ = host::block_hash(0);
-    let type_prefix = IndexerScript {
-        code_hash: TYPE_ID_CODE_HASH,
-        hash_type: 1,
-        args: Vec::new(),
-    };
-    let key = SearchKey {
-        script: IndexerScript {
-            code_hash: PROCESS_CODE_HASH,
-            hash_type: PROCESS_HASH_TYPE,
-            args: Vec::new(),
-        },
-        script_type: ScriptType::Lock,
-        filter: Some(SearchKeyFilter {
-            script: Some(type_prefix.clone()),
-            script_len_range: Some([65, 66]),
-            ..Default::default()
-        }),
-        with_data: Some(false),
-        ..Default::default()
-    };
-    let mut cursor = Vec::new();
-    loop {
-        let page = host::get_cells_by_search_key(&key, IndexerOrder::Asc, 16, &cursor)?;
-        if let Some(state) = match_state(&page, process_type_hash, |lock| {
-            lock.code_hash == PROCESS_CODE_HASH && lock.hash_type == PROCESS_HASH_TYPE
-        })? {
-            return Ok(state);
-        }
-        if page.objects.is_empty() || page.last_cursor.is_empty() {
-            break;
-        }
-        if page.last_cursor == cursor {
-            return Err(ProcessError::HostQueryFailed);
-        }
-        cursor = page.last_cursor;
-    }
-
-    // Existing offline fixtures reference the running binary by data hash.
-    // Its hash cannot be embedded in itself. Allow one page for legacy
-    // data-hash locks. Deployments can configure their lock for indexed lookup.
-    let legacy_key = SearchKey {
-        script: type_prefix,
-        script_type: ScriptType::Type,
-        with_data: Some(false),
-        ..Default::default()
-    };
-    let page = host::get_cells_by_search_key(&legacy_key, IndexerOrder::Asc, 16, &[])?;
-    match_state(&page, process_type_hash, |lock| {
-        matches!(lock.hash_type, 0 | 2 | 4)
-    })?
-    .ok_or(ProcessError::ReadFailed)
-}
-
-fn match_state(
-    page: &ckb_ssri_std::indexer::Pagination,
-    process_type_hash: [u8; 32],
-    lock_matches: impl Fn(&IndexerScript) -> bool,
-) -> Result<Option<(OutPoint, HostCell)>, ProcessError> {
-    let mut found = None;
-    for cell in &page.objects {
-        let Some(typ) = cell.output.type_.as_ref() else {
-            continue;
-        };
-        if typ.code_hash != TYPE_ID_CODE_HASH
-            || typ.hash_type != 1
-            || typ.args.len() != 32
-            || !lock_matches(&cell.output.lock)
-        {
-            continue;
-        }
-        let expected = Script::new_builder()
-            .code_hash(typ.code_hash.pack())
-            .hash_type(typ.hash_type)
-            .args(typ.args.clone().pack())
-            .build();
-        if expected.calc_script_hash().as_slice() != process_type_hash {
-            continue;
-        }
-        if found.is_some() {
-            return Err(ProcessError::ReadFailed);
-        }
-        found = Some((cell, expected));
-    }
-    // Consensus guarantees at most one live output for this TYPE_ID.
-    let Some((cell, expected)) = found else {
-        return Ok(None);
-    };
-    let op = OutPoint::new_builder()
-        .tx_hash(cell.out_point.tx_hash.pack())
-        .index(cell.out_point.index)
-        .build();
+    let op = host::find_type_id(&process_type_hash)?.ok_or(ProcessError::ReadFailed)?;
     let live = host::get_cell_by_out_point(&op)?;
-    if live.output.type_().to_opt().as_ref() != Some(&expected)
-        || IndexerScript::from(live.output.lock()) != cell.output.lock
+    let typ = live
+        .output
+        .type_()
+        .to_opt()
+        .ok_or(ProcessError::TypeIdInvalid)?;
+    if typ.code_hash().as_slice() != TYPE_ID_CODE_HASH
+        || typ.hash_type().as_slice() != [1]
+        || typ.args().raw_data().len() != 32
+        || typ.calc_script_hash().as_slice() != process_type_hash
     {
         return Err(ProcessError::TypeIdInvalid);
     }
-    Ok(Some((op, live)))
+
+    let lock = live.output.lock();
+    let code_hash: [u8; 32] = lock.code_hash().unpack();
+    let hash_type = lock.hash_type().into();
+    if (code_hash, hash_type) != (PROCESS_CODE_HASH, PROCESS_HASH_TYPE)
+        && !host::matches_program(&code_hash, hash_type)?
+    {
+        return Err(ProcessError::ProcessLockMismatch);
+    }
+    Ok((op, live))
 }
 
 fn push_beneficiaries(
