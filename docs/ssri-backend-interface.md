@@ -170,7 +170,8 @@ skipping locks already searched. This can still scan the whole TYPE_ID index
 for a missing State. All searches in one assembly share limits of 96 indexer
 requests (including retries), 9,600 entries and 4,608 candidate script hashes.
 The guest requests up to 256 entries and halves the page size if the packed
-response exceeds 96 KiB. Exhausting a limit, a stalled cursor or a host error
+response exceeds 96 KiB. A page using at most half the buffer doubles the
+next limit up to 256. Exhausting a limit, a stalled cursor or a host error
 returns `HostQueryFailed` (36). A completed search without a State returns
 `ReadFailed` (20). A sufficiently late State can exceed these limits. An
 unbounded population would require an indexed lookup by script hash or
@@ -181,16 +182,36 @@ a different deployment set `CID_PROCESS_EXAMPLE_CODE_HASH` (64 hex digits,
 optionally prefixed with `0x`) and `CID_PROCESS_EXAMPLE_HASH_TYPE` (`type`,
 `data`, `data1` or `data2`, default `type`). This explicit pair bypasses
 binary verification. Other Data, Data1 and Data2 locks must match the actual
-guest data hash. For other Type locks, the guest filters TYPE_ID code cells by
-binary length, verifies the live type script hash and compares the entire
-live code with the guest. Unverified locks return `ProcessLockMismatch` (42).
+guest data hash. For other Type locks the guest caches a 16-byte hash prefix
+and out point for each candidate hashed during State discovery. A prefix
+match only triggers a live read. If the code was not seen, a binary-length
+filtered TYPE_ID query skips exhausted lock prefixes and the ascending
+TYPE_ID args range already covered through the State. This assumes consistent
+indexer ordering across queries. Revisited entries still count toward the
+entry and request limits. The guest verifies the full live TYPE_ID script
+hash and compares the entire live code with the guest in both paths.
+
+Offline callers using `ProcessExecutor::assemble_from_cells` can supply just
+State in `host_cells` and Intentions in `feed` for configured locks and
+matching data-hash locks. **For any other Type lock, also supply its live
+TYPE_ID code cell in `host_cells`**, including the output, out point and
+complete binary as data. The example calculator seeds these cells from
+`AssembleExtras.cell_deps`. Keep the code cell out of `feed`. A Type hash
+identifies a script whose cell data can change on upgrade. State and
+Intentions alone cannot establish which binary that script currently
+selects. A completed search with no code cell or a binary mismatch returns
+`ProcessLockMismatch` (42).
 
 Use the Process artifact in `build/release` from `make build`. Its Python 3
 packaging step replaces the unused ELF GNU stack header with a read-only
 load segment at 0x200000 covering the complete file. This lets the guest
 read the original bytes, including initial writable data and section headers,
-without a VM extension or a self-referential hash. The raw Cargo artifact
-lacks this mapping and cannot verify alternate deployments.
+without a VM extension or a self-referential hash. Packaging and the guest
+limit the file to 192 KiB so the code read fits a 256 KiB allocator block
+after releasing the candidate cache. The guest checks the original ELF
+header via the linker symbol `__ehdr_start` before accessing the mirror.
+A raw Cargo artifact lacks this mapping and returns error 36 when the
+guest needs its binary.
 
 The guest recreates the Process cell (capacity minus a guest-side fee estimate),
 emits one beneficiary per kept Intention, and attaches one empty witness per

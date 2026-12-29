@@ -150,6 +150,9 @@ impl ProcessExecutor {
     /// Seed the offline host with both slices. Only `feed` goes to handle,
     /// in caller-provided order, regardless of whether lock arguments decode.
     /// Put Process state and other lookup-only cells in `host_cells`.
+    /// For the example guest, an unconfigured Type lock also requires its
+    /// live TYPE_ID code cell with the complete guest binary as data. Without
+    /// it the guest cannot authenticate the deployment and returns error 42.
     ///
     /// Follows `Process.batch`: Intentions are fed in chunks of `handle_size`,
     /// and counts above `max_intentions` are rejected (no silent truncate).
@@ -976,6 +979,167 @@ mod tests {
             host.finds.load(std::sync::atomic::Ordering::SeqCst) >= 2,
             "VM must call find_cell_by_out_point interactively on the custom host"
         );
+    }
+
+    #[test]
+    fn process_artifact_has_bounded_read_only_mirror() {
+        let Some(mut binary) = load_process_binary() else {
+            return;
+        };
+        let offset = u64::from_le_bytes(binary[32..40].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes(binary[56..58].try_into().unwrap()) as usize;
+        let size = binary.len() as u64;
+        assert!((4096..=192 * 1024).contains(&size));
+        assert_eq!(&binary[54..56], &56u16.to_le_bytes());
+        assert!(offset + count * 56 <= 4096);
+        let mut mirror = None;
+        for pos in (offset..offset + count * 56).step_by(56) {
+            let entry = &binary[pos..pos + 56];
+            let value = |i| u64::from_le_bytes(entry[i..i + 8].try_into().unwrap());
+            if value(16) == 0x200000 {
+                assert!(mirror.replace(pos).is_none());
+                assert_eq!(value(0), (4 << 32) | 1); // PF_R, PT_LOAD
+                assert_eq!(value(8), 0);
+                assert_eq!(value(32), size);
+                assert_eq!(value(40), size);
+                assert_eq!(value(48), 4096);
+            }
+        }
+        // Simulate the raw Cargo artifact by removing the mirror PT_LOAD.
+        let pos = mirror.expect("missing program mirror");
+        binary[pos..pos + 56].fill(0);
+        let cells = make_assemble_cells(&binary, 1);
+        assert!(matches!(
+            ProcessExecutor::new(binary).assemble_from_cells(&cells[..1], &cells[1..]),
+            Err(ExecutorError::Incompatible(36))
+        ));
+    }
+
+    #[test]
+    fn alternate_type_requires_authenticated_offline_code() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let executor = ProcessExecutor::new(binary.clone());
+        let mut cells = make_assemble_cells(&binary, 1);
+        let code_type = type_id_script(b"another deployment");
+        let lock = cells[0]
+            .output
+            .lock()
+            .as_builder()
+            .code_hash(code_type.calc_script_hash())
+            .hash_type(1u8.into())
+            .build();
+        cells[0].output = cells[0].output.clone().as_builder().lock(lock).build();
+        let mut host = vec![cells[0].clone()];
+        assert!(matches!(
+            executor.assemble_from_cells(&host, &cells[1..]),
+            Err(ExecutorError::Incompatible(42))
+        ));
+        host.push(process_draft_cell(
+            OutPoint::default(),
+            Script::default(),
+            code_type,
+            200_000_000_000,
+            vec![0; binary.len()],
+        ));
+        assert!(matches!(
+            executor.assemble_from_cells(&host, &cells[1..]),
+            Err(ExecutorError::Incompatible(42))
+        ));
+        host[1].data = binary;
+        let tx = executor.assemble_from_cells(&host, &cells[1..]).unwrap();
+        assert_eq!(tx.inputs.len(), 2);
+        assert_eq!(tx.inputs[0].previous_output(), host[0].out_point);
+    }
+
+    #[test]
+    fn four_intentions_after_oversized_pages_and_overlapping_code_candidates() {
+        let Some(binary) = load_process_binary() else {
+            return;
+        };
+        let executor = ProcessExecutor::new(binary.clone());
+        let mut cells = make_assemble_cells(&binary, 4);
+        let mock = MockHost::new();
+        let data1 = cells[0].output.lock();
+        let large = data1
+            .clone()
+            .as_builder()
+            .args(vec![0u8; 1600].pack())
+            .build();
+        // Both the Data1 and global indexes start with oversized responses.
+        // The length-filtered code search revisits 300 of these same cells.
+        for i in 0..4606u32 {
+            let op = OutPoint::new_builder().index(i.pack()).build();
+            let output = cells[0]
+                .output
+                .clone()
+                .as_builder()
+                .lock(if i < 64 { large.clone() } else { data1.clone() })
+                .type_(Some(type_id_script(&i.to_be_bytes())).pack())
+                .build();
+            mock.insert_cell(
+                op,
+                output,
+                if i < 300 {
+                    vec![0; binary.len()]
+                } else {
+                    vec![]
+                },
+            );
+        }
+        let context = context_after_handle(&executor, &cells[1..]).unwrap();
+        for cell in &cells[1..] {
+            mock.insert_cell(
+                cell.out_point.clone(),
+                cell.output.clone(),
+                cell.data.clone(),
+            );
+        }
+        let state = &mut cells[0];
+        let mut live = HostCell::new(state.output.clone(), vec![]);
+        live.block_number = Some(1);
+        mock.insert_cell_ex(state.out_point.clone(), live);
+        let tx = executor.assemble(&context, mock.clone()).unwrap().unwrap();
+        assert_eq!(tx.inputs.len(), 5);
+
+        // Move 100 equal-size candidates outside the lock prefix so both
+        // the exhausted lock and the global TYPE_ID range must be skipped.
+        for i in 200..300u32 {
+            let op = OutPoint::new_builder().index(i.pack()).build();
+            let output = state
+                .output
+                .clone()
+                .as_builder()
+                .lock(Script::default())
+                .type_(Some(type_id_script(&i.to_be_bytes())).pack())
+                .build();
+            mock.insert_cell(op, output, vec![0; binary.len()]);
+        }
+        // Code sorts after State. Success requires 4608 distinct candidate
+        // hashes and 9414 entries across the three nonempty searches.
+        let code_type = type_id_script(b"z-code");
+        let lock = data1
+            .as_builder()
+            .code_hash(code_type.calc_script_hash())
+            .hash_type(1u8.into())
+            .build();
+        let code = CellOutput::new_builder()
+            .type_(Some(code_type).pack())
+            .build();
+        mock.insert_cell(
+            OutPoint::new_builder().tx_hash([0xff; 32].pack()).build(),
+            code,
+            binary,
+        );
+        mock.insert_cell(
+            state.out_point.clone(),
+            state.output.clone().as_builder().lock(lock).build(),
+            vec![],
+        );
+        let tx = executor.assemble(&context, mock).unwrap().unwrap();
+        assert_eq!(tx.inputs.len(), 5);
+        assert_eq!(tx.inputs[0].previous_output(), state.out_point);
     }
 
     #[test]

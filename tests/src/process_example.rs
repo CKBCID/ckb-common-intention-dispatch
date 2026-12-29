@@ -2032,7 +2032,14 @@ fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
                 .lock(lock.clone())
                 .type_(Some(process_example_type_script(index.to_be_bytes().to_vec())).pack())
                 .build();
-            host.insert_cell_bytes(op.as_slice(), decoy.as_slice(), vec![])
+            // The alternate code sorts before State, after enough equal-size
+            // candidates to exhaust the hash budget if hashed a second time.
+            let data = if lock == &other_deployment_lock && index < 300 {
+                vec![0; binary.len()]
+            } else {
+                vec![]
+            };
+            host.insert_cell_bytes(op.as_slice(), decoy.as_slice(), data)
                 .unwrap();
         }
         if lock == &configured_lock {
