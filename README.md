@@ -65,7 +65,7 @@ For settlement, supply routed Intentions, the live state and code dependencies.
 - `process_digest_ok_with_extras` uses the supplied cells to populate a local `MockHost`.
 - `process_digest_ok_with_host` lets the caller supply a `HostQuery` implementation for assembly, including one backed by RPC.
 
-Both [run the Process through SSRI](calculator/process/src/lib.rs#L510-L564),
+Both [run the Process through SSRI](calculator/process/src/lib.rs#L515-L571),
 merge code dependencies and adjust the fee for the final transaction size.
 They return a transaction skeleton, the packed `AssembledTx` and an empty
 list of further instructions. The older `process_digest_ok` helper lacks a

@@ -543,23 +543,20 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
     require_process_matches_intentions(process, intentions)?;
     let known = build_known_cells(intentions, process, extras)?;
 
-    let mut context = executor
+    let context = executor
         .new_context()
         .map_err(|e| CalculatorError::Other(format!("Process.new_context: {e}")))?;
-    let handle_size = plan.handle_size as usize;
-    for chunk in intentions.chunks(handle_size) {
-        let handled = process_handle(&context, chunk, bin_dir)?;
-        let early = handled.wants_early_assemble();
-        context = handled.context;
-        if early {
-            break;
-        }
-    }
-
-    let assembled = executor
-        .assemble(&context, host)
-        .map_err(|e| CalculatorError::Other(format!("executor assemble failed: {}", e)))?
-        .ok_or_else(|| CalculatorError::Other("Process.assemble skipped this round".into()))?;
+    let assembled = cid_process_executor::handle_then_assemble(
+        context,
+        intentions.chunks(plan.handle_size as usize),
+        |context, chunk| process_handle(&context, chunk, bin_dir),
+        |context| {
+            executor
+                .assemble(context, host)
+                .map_err(|e| CalculatorError::Other(format!("executor assemble failed: {}", e)))
+        },
+    )?
+    .ok_or_else(|| CalculatorError::Other("Process.assemble skipped this round".into()))?;
 
     let deps: Vec<CellDep> = extras
         .cell_deps

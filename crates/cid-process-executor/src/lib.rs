@@ -202,24 +202,38 @@ impl ProcessExecutor {
             )));
         }
 
-        let mut context = self.new_context()?;
-        let handle_size = plan.handle_size as usize;
-        for chunk in intentions.chunks(handle_size) {
-            let req = cid_intention_filter::HandleRequest {
-                context,
-                intentions: chunk.to_vec(),
-            };
-            let handled = self.handle(&req)?;
-            let early = handled.wants_early_assemble();
-            context = handled.context;
-            if early {
-                break;
-            }
-        }
-        self.assemble(&context, host)?.ok_or_else(|| {
-            ExecutorError::InvalidResponse("assemble returned none (skip round)".into())
-        })
+        handle_then_assemble(
+            self.new_context()?,
+            intentions.chunks(plan.handle_size as usize),
+            |context, chunk| {
+                self.handle(&cid_intention_filter::HandleRequest {
+                    context,
+                    intentions: chunk.to_vec(),
+                })
+            },
+            |context| self.assemble(context, host),
+        )?
+        .ok_or_else(|| ExecutorError::InvalidResponse("assemble returned none (skip round)".into()))
     }
+}
+
+/// Feed chunks until handle requests early assembly or the feed runs out.
+/// Assemble once with the most recent context in either case.
+pub fn handle_then_assemble<C, T, E>(
+    mut context: Vec<u8>,
+    chunks: impl IntoIterator<Item = C>,
+    mut handle: impl FnMut(Vec<u8>, C) -> Result<cid_intention_filter::HandleResult, E>,
+    assemble: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<T, E> {
+    for chunk in chunks {
+        let handled = handle(context, chunk)?;
+        let early = handled.wants_early_assemble();
+        context = handled.context;
+        if early {
+            break;
+        }
+    }
+    assemble(&context)
 }
 
 fn decode_handle_stdout(
@@ -379,6 +393,30 @@ mod tests {
         let msg = format!("{}", err);
         assert!(msg.contains("Process rejected batch"));
         assert!(msg.contains("42"));
+    }
+
+    #[test]
+    fn early_assemble_skips_remaining_chunks_and_uses_latest_context() {
+        use cid_intention_filter::HandleResult;
+
+        let assembled = handle_then_assemble(
+            vec![0],
+            [1, 2, 3, 4, 5].chunks(2),
+            |context, chunk| match chunk {
+                [1, 2] => {
+                    assert_eq!(context, [0]);
+                    Ok(HandleResult::continue_scan(vec![1]))
+                }
+                [3, 4] => {
+                    assert_eq!(context, [1]);
+                    Ok(HandleResult::assemble_early(vec![2]))
+                }
+                _ => panic!("unexpected handle call for {chunk:?}"),
+            },
+            |context| Ok::<_, ()>(context.to_vec()),
+        )
+        .unwrap();
+        assert_eq!(assembled, [2]);
     }
 
     #[test]

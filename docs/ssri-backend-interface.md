@@ -89,17 +89,12 @@ been seen. Orderbook generally cannot know whether a trade is possible until
 later Intents are seen, so it should leave `assemble = 0` unless it can
 prove otherwise. The example payment Process always returns `assemble = 0`.
 
-The [Process calculator](../calculator/process/src/lib.rs#L510-L564) already
+The [Process calculator](../calculator/process/src/lib.rs#L515-L571) already
 has the candidate cells. It checks the batch plan and the supplied state
 before creating a context, feeds handle in `handle_size` chunks, honors an
 early-assemble flag, and otherwise assembles after the supplied list is
 exhausted. Its submit helpers report a skipped round as an error because
 the caller requested an assembled transaction.
-
-The [Process calculator](../calculator/process/src/lib.rs#L510-L564) already
-has the candidate cells. It checks the batch plan and the supplied state
-before creating a context. Its submit helpers report a skipped round as
-an error because the caller requested an assembled transaction.
 
 ## SSRI methods
 
