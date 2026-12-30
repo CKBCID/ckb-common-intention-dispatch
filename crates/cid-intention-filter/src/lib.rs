@@ -2,8 +2,9 @@
 //!
 //! - **Routing / ownership:** [`intention_process_type_id`] /
 //!   [`intention_belongs_to_process`] — Sequencer-only.
-//! - **SSRI wire:** [`BatchPlan`], [`HandleRequest`], [`IntentionCell`], [`Order`]
-//!   via serde_molecule. Business reason codes remain for Process classification.
+//! - **SSRI wire:** [`BatchPlan`], [`HandleRequest`], [`HandleResult`],
+//!   [`IntentionCell`], [`Order`] via serde_molecule. Business reason codes
+//!   remain for Process classification.
 //!
 //! **Not** linked into the CID lock binary — lives outside `cid-protocol` so
 //! CID stays byte-identical across filter/handle work.
@@ -18,11 +19,12 @@ mod route;
 use alloc::vec::Vec;
 
 pub use filter::{
-    decode_batch_plan, decode_handle_request, decode_intention_list, decode_table,
-    encode_batch_plan, encode_handle_request, encode_intention_list, encode_table, BatchPlan,
-    HandleRequest, IntentionCell, IntentionList, Order, FILTER_ACCEPTED,
-    FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
-    FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
+    decode_batch_plan, decode_handle_request, decode_handle_result, decode_intention_list,
+    decode_table, encode_batch_plan, encode_handle_request, encode_handle_result,
+    encode_intention_list, encode_table, BatchPlan, HandleRequest, HandleResult, IntentionCell,
+    IntentionList, Order, FILTER_ACCEPTED, FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL,
+    FILTER_MALFORMED_DIGEST, FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION,
+    FILTER_UNSUPPORTED_ASSET, HANDLE_ASSEMBLE_CONTINUE, HANDLE_ASSEMBLE_EARLY,
 };
 pub use route::{
     intention_belongs_to_process, intention_process_type_id, intention_process_type_id_parts,

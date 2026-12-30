@@ -7,7 +7,8 @@ use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
 use cid_intention_filter::{
-    decode_intention_list, encode_batch_plan, BatchPlan, IntentionCell, Order, FILTER_ACCEPTED,
+    decode_intention_list, encode_batch_plan, encode_handle_result, BatchPlan, HandleResult,
+    IntentionCell, Order, FILTER_ACCEPTED,
 };
 use cid_process_example_policy::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
@@ -72,10 +73,13 @@ pub fn batch_handler(
 ///
 /// argv[1]: opaque context bytes (hex); argv[2]: molecule
 /// [`cid_intention_filter::IntentionList`] (hex). Stdin is not read.
-/// Stdout: updated opaque context bytes.
+/// Stdout: molecule [`HandleResult`] `{ context, assemble }`.
 ///
 /// Classifies each Intention for business compliance and keeps accepted cells
-/// in context (up to `BATCH_MAX`). Does not use host queries.
+/// in context (up to `BATCH_MAX`). Does not use host queries. This payment
+/// Process cannot prove a settlement from a partial scan of later live
+/// Intentions, so it always returns `assemble = 0` and lets the host assemble
+/// after the tick finishes scanning.
 pub fn handle_handler(
     _src: &SsriSource,
     args: SsriArgs,
@@ -104,7 +108,8 @@ pub fn handle_handler(
             ctx.intentions.push(cell.clone());
         }
     }
-    encode_context(&ctx)
+    encode_handle_result(&HandleResult::continue_scan(encode_context(&ctx)?))
+        .map_err(|_| ProcessError::ReadFailed)
 }
 
 struct IntentionView {

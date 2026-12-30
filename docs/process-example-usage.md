@@ -48,9 +48,9 @@ cd tests && cargo test process_example -- --nocapture
 ## SSRI
 
 1. `Process.new_context` returns the initial opaque context.
-2. `Process.batch` requests up to four Intentions in ascending order, with a chunk size of four.
-3. `Process.handle` receives the context in `argv[1]` and a Molecule `IntentionList` in `argv[2]`. It returns the updated context.
-4. `Process.assemble` receives the final context in `argv[1]` and queries the host for the state by `TYPE_ID`. It returns a Molecule `Transaction` or empty output to skip the round.
+2. `Process.batch` requests ascending order and a handle chunk size of four. `handle_size` is only that per-call throughput.
+3. `Process.handle` receives the context in `argv[1]` and a Molecule `IntentionList` in `argv[2]`. It returns Molecule `HandleResult { context, assemble }`. This example always sets `assemble = 0`.
+4. After the tick has fed every live Intention, the host calls `Process.assemble` with the final context in `argv[1]`. Assemble queries the host for the state by `TYPE_ID` and returns a Molecule `Transaction` or empty output to skip the round.
 
 The host hex-encodes the arguments. See the [SSRI interface](ssri-backend-interface.md)
 for the wire format and the host’s fee adjustment.
@@ -109,11 +109,14 @@ Sequencer tick: `new_context` → `batch` → scan → `handle` (chunks) → `as
 1. Sequencer **routes** with `cid_intention_filter::intention_process_type_id`
    / `intention_belongs_to_process` (ownership is Sequencer-only).
 2. Calls `Process.handle` (host: `process_handle`) with context + Intention
-   chunks sized by `BatchPlan.handle_size`.
+   chunks sized by `BatchPlan.handle_size`, carrying the same context across
+   the Process's live Intentions until the scan ends or handle returns
+   `assemble = 1`.
 3. Handle judges **business compliance only** (deposit / asset / digest) from
    `cid-process-example-policy` — it does **not** re-check ownership — and
-   keeps accepted cells in opaque context.
-4. `Process.assemble` builds a tx from context (or returns none to skip).
+   keeps accepted cells in opaque context. The example returns `assemble = 0`.
+4. After a full scan, `Process.assemble` builds a tx from context (or returns
+   none to skip). Handle does not need to request that default assemble.
 
 Wire format: [ssri-backend-interface.md](ssri-backend-interface.md).
 

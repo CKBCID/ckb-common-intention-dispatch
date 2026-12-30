@@ -68,21 +68,33 @@ repo’s example keeps host-merge + post-merge fee adjust.
 ## Sequencer flow (new_context → batch → handle → assemble)
 
 1. Call `Process.new_context` for the initial opaque context.
-2. Read `Process.batch` for the scan limit (`max_intentions`), order and chunk size (`handle_size`).
-3. Scan live Intentions from the sequencer cursor according to the plan.
-   [`intention_process_type_id`](../crates/cid-intention-filter/src/route.rs)
+2. Read `Process.batch` for scan order and `handle_size`. `handle_size` is
+   only the per-call throughput of one `Process.handle` invocation.
+3. Scan the Process's live Intentions from the sequencer cursor according to
+   the plan. [`intention_process_type_id`](../crates/cid-intention-filter/src/route.rs)
    checks the configured CID code Type ID and `hash_type = type`, then
    extracts `process_type_hash`. Route each cell to that Process.
-4. Pass each chunk to `Process.handle` with the current context. Keep the
-   returned context for the next call. The Process checks business rules
-   here and relies on the host for routing.
-5. Call `Process.assemble` with the final context. Empty output skips this
-   round. Otherwise, finalize the proposed transaction as described above.
+4. One backend tick feeds `Process.handle` across those live Intentions,
+   carrying the same context, in chunks of at most `handle_size`. Keep the
+   returned `HandleResult.context` for the next call. Stop feeding when the
+   scan is exhausted, or when handle returns `assemble = 1`.
+5. After a tick has scanned every live Intention, the backend defaults to
+   calling `Process.assemble`. Handle does not need to signal that. If
+   handle returned `assemble = 1` earlier, assemble may run before the scan
+   finishes. Empty assemble output skips this round. Otherwise, finalize
+   the proposed transaction as described above.
 
-The [Process calculator](../calculator/process/src/lib.rs#L510-L564) already
+Other Processes may be able to assemble before every on-chain Intention has
+been seen. Orderbook generally cannot know whether a trade is possible until
+later Intents are seen, so it should leave `assemble = 0` unless it can
+prove otherwise. The example payment Process always returns `assemble = 0`.
+
+The [Process calculator](../calculator/process/src/lib.rs#L515-L571) already
 has the candidate cells. It checks the batch plan and the supplied state
-before creating a context. Its submit helpers report a skipped round as
-an error because the caller requested an assembled transaction.
+before creating a context, feeds handle in `handle_size` chunks, honors an
+early-assemble flag, and otherwise assembles after the supplied list is
+exhausted. Its submit helpers report a skipped round as an error because
+the caller requested an assembled transaction.
 
 ## SSRI methods
 
@@ -97,6 +109,8 @@ an error because the caller requested an assembled transaction.
 - **stdout:** molecule table `BatchPlan { max_intentions: u32, order: Order, handle_size: u32 }`
   via `serde_molecule::to_vec(..., false)`
 - **Order:** molecule union — `Asc = 0`, `Desc = 1` (ckb-indexer order)
+- **`handle_size`:** maximum Intentions in one `Process.handle` call. It is
+  not a tick-level scan cap.
 - Example Process: `max_intentions = 4`, `order = Asc`, `handle_size = 4`
 
 ### `Process.handle`
@@ -112,10 +126,18 @@ an error because the caller requested an assembled transaction.
     that confirmed the cell
   - **stdin is empty** and is not read by the guest
   - **Callers must route first**
-- **stdout:** updated opaque context bytes
+- **stdout:** molecule table `HandleResult { context: Bytes, assemble: u8 }`
+  via `serde_molecule::to_vec(..., false)` (`is_struct = false`, same style
+  as `BatchPlan`). Helpers: `encode_handle_result` / `decode_handle_result`.
+  - `assemble = 0`: continue scanning
+  - `assemble = 1`: the scan is not finished, but the current context may
+    enter Assemble now
+  - any other `assemble` value is invalid
 - **Semantics:** Process picks which Intentions to keep in context; sequencer
-  does not interpret context. Example Process drops non-accepted cells and
-  aborts if context would exceed `max_intentions`.
+  does not interpret context. After a full scan the host assembles even if
+  every handle returned `assemble = 0`. Example Process drops non-accepted
+  cells, aborts if context would exceed `max_intentions`, and returns
+  `assemble = 0`.
 
 `confirmation_block_number` is the height that confirmed the Intention cell. It
 is the first-order time whenever the payload's `order_time` is 0, so the
@@ -314,8 +336,9 @@ let (_, assembled, _) = process_digest_ok_with_extras(
 let transaction = assembled.as_molecule_bytes();
 ```
 
-`ProcessExecutor` exposes `new_context`, `get_batch_plan`, `handle`, and
-`assemble(context, host) -> Option<AssembledTx>` (empty stdout = `None`).
+`ProcessExecutor` exposes `new_context`, `get_batch_plan`, `handle` (decodes
+`HandleResult`), and `assemble(context, host) -> Option<AssembledTx>`
+(empty stdout = `None`).
 
 Calculator helpers require a **live** [`ProcessStateCell`]. **Documented submit
 entry:** `process_digest_ok_with_extras` / `process_digest_ok_with_host` with

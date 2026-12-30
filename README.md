@@ -32,7 +32,7 @@ The [Intention’s lock arguments](protocol/src/lib.rs#L118-L157) specify the
 Process instance (`process_type_hash`), refund script (`user_lock`) and request
 (`payload`). [Settlement](docs/cid-verification.md#settlement) consumes both cells
 and recreates the State Cell with the same
-[type script](calculator/process/src/lib.rs#L51-L68).
+[type script](calculator/process/src/lib.rs#L52-L69).
 
 ## Calculator
 
@@ -65,7 +65,7 @@ For settlement, supply routed Intentions, the live state and code dependencies.
 - `process_digest_ok_with_extras` uses the supplied cells to populate a local `MockHost`.
 - `process_digest_ok_with_host` lets the caller supply a `HostQuery` implementation for assembly, including one backed by RPC.
 
-Both [run the Process through SSRI](calculator/process/src/lib.rs#L510-L564),
+Both [run the Process through SSRI](calculator/process/src/lib.rs#L515-L571),
 merge code dependencies and adjust the fee for the final transaction size.
 They return a transaction skeleton, the packed `AssembledTx` and an empty
 list of further instructions. The older `process_digest_ok` helper lacks a
@@ -85,12 +85,15 @@ Verify on CKB. A proposal must pass verification regardless of who built it.
 | --- | --- | --- |
 | Utility | `new_context` | A fresh, opaque context for this round. |
 | Utility | `batch` | A scan limit, scan order and maximum chunk size. |
-| Utility | `handle` | An updated context after the Process evaluates one chunk of routed Intentions. |
+| Utility | `handle` | A `HandleResult`: updated context plus an assemble flag, after one chunk of routed Intentions. |
 | Assemble | `assemble` | A packed transaction proposal, or no transaction for this round. |
 
 The host [routes cells by Process](crates/cid-intention-filter/src/route.rs)
 before `handle` and passes each updated context to the next call.
-During `assemble` the Process can [query the host](contracts/cid_process_example/src/host.rs)
+`handle_size` is only the per-call chunk size. One tick keeps feeding handle
+across the Process's live Intentions until the scan is exhausted or handle
+returns `assemble = 1`. After a full scan the host calls `assemble` by
+default. During `assemble` the Process can [query the host](contracts/cid_process_example/src/host.rs)
 for live state. The context lasts one round. Only a committed transaction
 changes on-chain state. An empty result leaves the Intentions live and
 triggers no refund.
