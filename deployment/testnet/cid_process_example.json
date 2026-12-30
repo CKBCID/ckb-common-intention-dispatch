@@ -73,5 +73,20 @@
     "type_id": "0x9efaaa094bdbdc463813d26c82021a2bcc2fc9cf886a3c2cfd04612e44c5f16d",
     "type_id_args": "0x1666a7d877fcabcf28bbc0903df791742a4c83a85dfb666a6c5db7adde76ace7",
     "__comment": null
+  },
+  {
+    "name": "cid_process_example",
+    "date": "2026-12-30T09:45:09.762176+00:00",
+    "operation": "migrate",
+    "version": "v0.1.6",
+    "tx_hash": "0x89c0c0a2bb82dbb6f2563c74dbd8193eb753997e905a9bf3f859e3dc289ec062",
+    "out_index": 0,
+    "data_hash": "0xb53edc8896dddd9bab99299fcadb730e2a2b448ee0f38eee426c19cc8fbf36e2",
+    "occupied_capacity": 16793400000000,
+    "payer_address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqv5puz2ee96nuh9nmc6rtm0n8v7agju4rgdmxlnk",
+    "contract_owner_address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqv5puz2ee96nuh9nmc6rtm0n8v7agju4rgdmxlnk",
+    "type_id": "0x9efaaa094bdbdc463813d26c82021a2bcc2fc9cf886a3c2cfd04612e44c5f16d",
+    "type_id_args": "0x1666a7d877fcabcf28bbc0903df791742a4c83a85dfb666a6c5db7adde76ace7",
+    "__comment": null
   }
 ]
