@@ -32,7 +32,7 @@ The [Intention’s lock arguments](protocol/src/lib.rs#L118-L157) specify the
 Process instance (`process_type_hash`), refund script (`user_lock`) and request
 (`payload`). [Settlement](docs/cid-verification.md#settlement) consumes both cells
 and recreates the State Cell with the same
-[type script](calculator/process/src/lib.rs#L51-L68).
+[type script](calculator/process/src/lib.rs#L52-L69).
 
 ## Calculator
 

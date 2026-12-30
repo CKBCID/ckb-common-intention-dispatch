@@ -76,7 +76,7 @@ For `timeout_burn`, attach the matching Process state as a `CellDep`. CID
 reads `timeout_blocks: u64` from the first field of its Molecule table.
 The highest supplied header must be at least that many blocks after the
 Intention’s confirmation block. There is no fixed fallback. The
-[bundled state creation helpers](../calculator/process/src/lib.rs#L95-L116)
+[bundled state creation helpers](../calculator/process/src/lib.rs#L96-L117)
 write empty data, so timeout reclaim is unavailable while that state stays
 empty.
 
