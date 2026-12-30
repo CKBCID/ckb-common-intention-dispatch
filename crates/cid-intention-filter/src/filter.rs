@@ -1,8 +1,8 @@
 //! Process SSRI wire types for `batch` / `handle`, plus stable business reason codes.
 //!
 //! Encoding uses `serde_molecule` (`to_vec` / `from_slice` with `is_struct = false`).
-//! Context bytes themselves are opaque to the sequencer and are **not** wrapped
-//! here — see `Process.new_context` / `handle` / `assemble` in the executor.
+//! `Process.new_context` stdout is still opaque context bytes. `Process.handle`
+//! stdout is [`HandleResult`]: those context bytes plus an assemble flag.
 //!
 //! **Callers must route first** with [`crate::intention_process_type_id`] /
 //! [`crate::intention_belongs_to_process`]. `Process.handle` does **not** verify
@@ -47,12 +47,61 @@ impl Order {
     }
 }
 
-/// `Process.batch` stdout: max Intentions this round, scan order, handle chunk size.
+/// `Process.batch` stdout: scan-order hint and per-call handle throughput.
+///
+/// `handle_size` is only the maximum number of Intentions in one
+/// `Process.handle` invocation. A backend tick keeps feeding handle across
+/// the Process's live Intents until the scan is exhausted or handle asks to
+/// assemble early. `max_intentions` remains on the wire for compatibility.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BatchPlan {
     pub max_intentions: u32,
     pub order: Order,
     pub handle_size: u32,
+}
+
+/// Continue scanning after this `Process.handle` call.
+pub const HANDLE_ASSEMBLE_CONTINUE: u8 = 0;
+/// Scan is unfinished, but the current context may enter `Process.assemble`.
+pub const HANDLE_ASSEMBLE_EARLY: u8 = 1;
+
+/// `Process.handle` stdout: updated opaque context plus an assemble flag.
+///
+/// `assemble = 0` continues scanning. `assemble = 1` means the scan is not
+/// finished, but this context may enter Assemble now. Any other value is
+/// invalid. After a tick has scanned every live Intention, the host calls
+/// Assemble even when every handle returned `0`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HandleResult {
+    pub context: Vec<u8>,
+    pub assemble: u8,
+}
+
+impl HandleResult {
+    /// Wrap context and keep scanning.
+    pub fn continue_scan(context: Vec<u8>) -> Self {
+        Self {
+            context,
+            assemble: HANDLE_ASSEMBLE_CONTINUE,
+        }
+    }
+
+    /// Wrap context and ask the host to assemble before the scan finishes.
+    pub fn assemble_early(context: Vec<u8>) -> Self {
+        Self {
+            context,
+            assemble: HANDLE_ASSEMBLE_EARLY,
+        }
+    }
+
+    /// True when handle asked to enter Assemble before the scan finished.
+    pub fn wants_early_assemble(&self) -> bool {
+        self.assemble == HANDLE_ASSEMBLE_EARLY
+    }
+}
+
+fn assemble_flag_ok(assemble: u8) -> bool {
+    assemble == HANDLE_ASSEMBLE_CONTINUE || assemble == HANDLE_ASSEMBLE_EARLY
 }
 
 /// One Intention candidate: packed molecule `OutPoint`, packed `CellOutput`, data,
@@ -124,6 +173,26 @@ pub fn decode_intention_list(bytes: &[u8]) -> Result<Vec<IntentionCell>, CodecEr
 /// Decode a [`HandleRequest`] from `Process.handle` stdin.
 pub fn decode_handle_request(bytes: &[u8]) -> Result<HandleRequest, CodecError> {
     decode_table(bytes).map_err(|_| CodecError::Decode)
+}
+
+/// Encode a [`HandleResult`] for `Process.handle` stdout.
+pub fn encode_handle_result(result: &HandleResult) -> Result<Vec<u8>, CodecError> {
+    if !assemble_flag_ok(result.assemble) {
+        return Err(CodecError::Encode);
+    }
+    encode_table(result).map_err(|_| CodecError::Encode)
+}
+
+/// Decode a [`HandleResult`] from `Process.handle` stdout.
+///
+/// Rejects truncated / trailing bytes and any `assemble` value other than
+/// `0` or `1`.
+pub fn decode_handle_result(bytes: &[u8]) -> Result<HandleResult, CodecError> {
+    let result: HandleResult = decode_table(bytes).map_err(|_| CodecError::Decode)?;
+    if !assemble_flag_ok(result.assemble) {
+        return Err(CodecError::Decode);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -266,5 +335,96 @@ mod tests {
         .unwrap();
         bytes.push(0xFF);
         assert_eq!(decode_batch_plan(&bytes), Err(CodecError::Decode));
+    }
+
+    #[test]
+    fn handle_result_roundtrip_continue_and_early() {
+        let continue_scan = HandleResult::continue_scan(vec![0xAA, 0x00]);
+        let bytes = encode_handle_result(&continue_scan).unwrap();
+        assert_eq!(decode_handle_result(&bytes).unwrap(), continue_scan);
+        assert!(!continue_scan.wants_early_assemble());
+
+        let early = HandleResult::assemble_early(vec![]);
+        let bytes = encode_handle_result(&early).unwrap();
+        assert_eq!(decode_handle_result(&bytes).unwrap(), early);
+        assert!(early.wants_early_assemble());
+    }
+
+    #[test]
+    fn handle_result_empty_context_layout() {
+        let result = HandleResult::continue_scan(vec![]);
+        let bytes = encode_handle_result(&result).unwrap();
+        // serde_molecule table, is_struct = false:
+        // total_size u32le | context offset | assemble offset | Bytes(context) | u8 assemble
+        assert_eq!(
+            bytes,
+            vec![
+                0x11, 0x00, 0x00, 0x00, // total size = 17
+                0x0c, 0x00, 0x00, 0x00, // context at 12
+                0x10, 0x00, 0x00, 0x00, // assemble at 16
+                0x00, 0x00, 0x00, 0x00, // empty Bytes length
+                0x00, // assemble = 0
+            ]
+        );
+        assert_eq!(decode_handle_result(&bytes).unwrap(), result);
+    }
+
+    #[test]
+    fn handle_result_nonempty_context_layout() {
+        let result = HandleResult {
+            context: vec![0xAA],
+            assemble: HANDLE_ASSEMBLE_EARLY,
+        };
+        let bytes = encode_handle_result(&result).unwrap();
+        assert_eq!(
+            bytes,
+            vec![
+                0x12, 0x00, 0x00, 0x00, // total size = 18
+                0x0c, 0x00, 0x00, 0x00, // context at 12
+                0x11, 0x00, 0x00, 0x00, // assemble at 17
+                0x01, 0x00, 0x00, 0x00, 0xAA, // Bytes([0xAA])
+                0x01, // assemble = 1
+            ]
+        );
+        assert_eq!(decode_handle_result(&bytes).unwrap(), result);
+    }
+
+    #[test]
+    fn encode_handle_result_rejects_invalid_assemble() {
+        let result = HandleResult {
+            context: vec![1],
+            assemble: 2,
+        };
+        assert_eq!(encode_handle_result(&result), Err(CodecError::Encode));
+    }
+
+    #[test]
+    fn decode_handle_result_rejects_invalid_assemble() {
+        let mut bytes = encode_handle_result(&HandleResult::continue_scan(vec![0xAA])).unwrap();
+        *bytes.last_mut().unwrap() = 2;
+        assert_eq!(decode_handle_result(&bytes), Err(CodecError::Decode));
+        *bytes.last_mut().unwrap() = 0xFF;
+        assert_eq!(decode_handle_result(&bytes), Err(CodecError::Decode));
+    }
+
+    #[test]
+    fn decode_handle_result_rejects_truncated() {
+        assert_eq!(decode_handle_result(&[]), Err(CodecError::Decode));
+        assert_eq!(
+            decode_handle_result(&[0x11, 0x00, 0x00, 0x00]),
+            Err(CodecError::Decode)
+        );
+        let bytes = encode_handle_result(&HandleResult::continue_scan(vec![])).unwrap();
+        assert_eq!(
+            decode_handle_result(&bytes[..bytes.len() - 1]),
+            Err(CodecError::Decode)
+        );
+    }
+
+    #[test]
+    fn decode_handle_result_rejects_trailing_bytes() {
+        let mut bytes = encode_handle_result(&HandleResult::continue_scan(vec![])).unwrap();
+        bytes.push(0xFF);
+        assert_eq!(decode_handle_result(&bytes), Err(CodecError::Decode));
     }
 }

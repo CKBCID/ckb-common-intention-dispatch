@@ -1989,7 +1989,7 @@ fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
     let host = MockHost::new();
     let empty = executor.new_context().unwrap();
     assert!(executor.assemble(&empty, host.clone()).unwrap().is_none());
-    let context = executor
+    let handled = executor
         .handle(&HandleRequest {
             context: empty,
             intentions: vec![cid_process_example_calculator::WireIntentionCell {
@@ -2000,6 +2000,11 @@ fn ssri_finds_state_after_unrelated_type_ids_with_context_only() {
             }],
         })
         .unwrap();
+    assert_eq!(
+        handled.assemble,
+        cid_process_example_calculator::HANDLE_ASSEMBLE_CONTINUE
+    );
+    let context = handled.context;
     host.insert_cell_bytes(intention.out_point.as_slice(), output.as_slice(), vec![])
         .unwrap();
     let state_output = CellOutput::new_builder()

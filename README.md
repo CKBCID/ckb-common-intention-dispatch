@@ -85,12 +85,15 @@ Verify on CKB. A proposal must pass verification regardless of who built it.
 | --- | --- | --- |
 | Utility | `new_context` | A fresh, opaque context for this round. |
 | Utility | `batch` | A scan limit, scan order and maximum chunk size. |
-| Utility | `handle` | An updated context after the Process evaluates one chunk of routed Intentions. |
+| Utility | `handle` | A `HandleResult`: updated context plus an assemble flag, after one chunk of routed Intentions. |
 | Assemble | `assemble` | A packed transaction proposal, or no transaction for this round. |
 
 The host [routes cells by Process](crates/cid-intention-filter/src/route.rs)
 before `handle` and passes each updated context to the next call.
-During `assemble` the Process can [query the host](contracts/cid_process_example/src/host.rs)
+`handle_size` is only the per-call chunk size. One tick keeps feeding handle
+across the Process's live Intentions until the scan is exhausted or handle
+returns `assemble = 1`. After a full scan the host calls `assemble` by
+default. During `assemble` the Process can [query the host](contracts/cid_process_example/src/host.rs)
 for live state. The context lasts one round. Only a committed transaction
 changes on-chain state. An empty result leaves the Intentions live and
 triggers no refund.

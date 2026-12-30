@@ -39,9 +39,10 @@ pub use cid_process_example_policy::{
 
 pub use cid_intention_filter::{
     intention_belongs_to_process, intention_process_type_id, BatchPlan, HandleRequest,
-    IntentionCell as WireIntentionCell, IntentionRouteError, Order, FILTER_ACCEPTED,
+    HandleResult, IntentionCell as WireIntentionCell, IntentionRouteError, Order, FILTER_ACCEPTED,
     FILTER_DEPOSIT_BELOW_MINIMUM, FILTER_MALFORMED_CELL, FILTER_MALFORMED_DIGEST,
     FILTER_RESERVED_2, FILTER_RESERVED_3, FILTER_UNSUPPORTED_ACTION, FILTER_UNSUPPORTED_ASSET,
+    HANDLE_ASSEMBLE_CONTINUE, HANDLE_ASSEMBLE_EARLY,
 };
 
 /// Fee rate (shannons/KW) used when balancing Process state create txs.
@@ -272,15 +273,19 @@ pub fn process_batch_plan(bin_dir: &str) -> Result<BatchPlan> {
 
 /// Call SSRI `Process.handle` for Intentions already routed to one Process.
 ///
-/// Returns updated opaque context bytes. Callers must route with
-/// [`intention_process_type_id`] / [`intention_belongs_to_process`] first.
+/// Returns [`HandleResult`]: updated opaque context plus the assemble flag.
+/// Callers must route with [`intention_process_type_id`] /
+/// [`intention_belongs_to_process`] first.
 ///
 /// Sequencer flow: new_context → batch → handle (chunks) → assemble.
+/// `handle_size` is only the per-call chunk size. After every supplied
+/// Intention has been fed, assemble runs unless handle already asked to
+/// assemble early.
 pub fn process_handle(
     context: &[u8],
     intentions: &[IntentionCell],
     bin_dir: &str,
-) -> Result<Vec<u8>> {
+) -> Result<HandleResult> {
     let mut cells = Vec::with_capacity(intentions.len());
     for intention in intentions {
         cells.push(intention_to_wire_cell(intention)?);
@@ -293,7 +298,7 @@ pub fn process_handle_cells(
     context: &[u8],
     cells: &[WireIntentionCell],
     bin_dir: &str,
-) -> Result<Vec<u8>> {
+) -> Result<HandleResult> {
     let binary = load_process_binary(bin_dir)?;
     let executor = ProcessExecutor::new(binary);
     let req = HandleRequest {
@@ -543,7 +548,12 @@ fn assemble_with_host<T: RPC, H: HostQuery + Send + 'static>(
         .map_err(|e| CalculatorError::Other(format!("Process.new_context: {e}")))?;
     let handle_size = plan.handle_size as usize;
     for chunk in intentions.chunks(handle_size) {
-        context = process_handle(&context, chunk, bin_dir)?;
+        let handled = process_handle(&context, chunk, bin_dir)?;
+        let early = handled.wants_early_assemble();
+        context = handled.context;
+        if early {
+            break;
+        }
     }
 
     let assembled = executor
@@ -1285,8 +1295,9 @@ mod tests {
             .as_builder()
             .capacity(MIN_DEPOSIT_CAPACITY - 1)
             .build();
-        let context =
-            process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir).unwrap();
+        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
+            .unwrap()
+            .context;
         let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(39))),
@@ -1372,8 +1383,9 @@ mod tests {
             .build();
         // Handle accepts the wire Intention (business classify does not check
         // process_type_hash). Assemble re-loads the host cell and rejects.
-        let context =
-            process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir).unwrap();
+        let context = process_handle(&process_new_context(bin_dir).unwrap(), &intentions, bin_dir)
+            .unwrap()
+            .context;
         let result = executor.assemble(&context, seed_mock_from_known(&known).unwrap());
         assert!(
             matches!(result, Err(ExecutorError::Incompatible(21))),
@@ -1734,8 +1746,12 @@ mod tests {
             return;
         }
         let ctx0 = process_new_context(bin_dir).expect("new_context");
-        let ctx1 = process_handle(&ctx0, &[], bin_dir).expect("empty handle");
-        assert_eq!(ctx0, ctx1, "empty handle must leave context unchanged");
+        let handled = process_handle(&ctx0, &[], bin_dir).expect("empty handle");
+        assert_eq!(handled.assemble, HANDLE_ASSEMBLE_CONTINUE);
+        assert_eq!(
+            ctx0, handled.context,
+            "empty handle must leave context unchanged"
+        );
         let plan = process_batch_plan(bin_dir).expect("batch");
         assert_eq!(plan.max_intentions, 4);
         assert_eq!(plan.handle_size, 4);
@@ -1818,12 +1834,14 @@ mod tests {
 
         // Handle keeps accepted cells only; below-min is dropped. Assemble with
         // only the below-min Intention therefore skips the round.
-        let ctx = process_handle(
+        let handled = process_handle(
             &process_new_context(bin_dir).unwrap(),
             std::slice::from_ref(&below),
             bin_dir,
         )
         .expect("handle");
+        assert_eq!(handled.assemble, HANDLE_ASSEMBLE_CONTINUE);
+        let ctx = handled.context;
         let executor = ProcessExecutor::new(load_process_binary(bin_dir).unwrap());
         // Seed host with Process only — Intention was never kept in context.
         let known = build_known_cells(&[], &process, &AssembleExtras::default()).unwrap();
@@ -1858,8 +1876,10 @@ mod tests {
                 c
             })
             .collect();
-        let ctx = process_handle(&process_new_context(bin_dir).unwrap(), &with_lock, bin_dir)
+        let handled = process_handle(&process_new_context(bin_dir).unwrap(), &with_lock, bin_dir)
             .expect("handle");
+        assert_eq!(handled.assemble, HANDLE_ASSEMBLE_CONTINUE);
+        let ctx = handled.context;
         assert_ne!(ctx, process_new_context(bin_dir).unwrap());
         process_digest_ok_with_extras(
             &rpc,
@@ -1921,8 +1941,10 @@ mod tests {
         );
 
         let ctx0 = process_new_context(bin_dir).unwrap();
-        let ctx1 = process_handle(&ctx0, std::slice::from_ref(&intention), bin_dir)
+        let handled = process_handle(&ctx0, std::slice::from_ref(&intention), bin_dir)
             .expect("handle drops malformed without failing");
+        assert_eq!(handled.assemble, HANDLE_ASSEMBLE_CONTINUE);
+        let ctx1 = handled.context;
         assert_eq!(ctx0, ctx1);
 
         let extras = AssembleExtras {
@@ -1965,11 +1987,12 @@ mod tests {
         assert!(list.contains(&0), "argv payload must carry zero bytes");
         assert_eq!(decode_intention_list(&list).unwrap(), vec![cell.clone()]);
 
-        let ctx1 = executor
+        let handled = executor
             .handle_argv(&ctx, &list)
             .expect("argv handle must be accepted");
+        assert_eq!(handled.assemble, HANDLE_ASSEMBLE_CONTINUE);
         assert_eq!(
-            ctx1, ctx,
+            handled.context, ctx,
             "malformed packed cell is dropped, context unchanged"
         );
 

@@ -55,30 +55,38 @@ impl ProcessExecutor {
     ///
     /// Grill: each parameter occupies one argv slot (hex-encoded so Molecule
     /// bytes containing `0x00` round-trip). argv[1] = context, argv[2] =
-    /// serde_molecule Intention array. Stdin is empty.
+    /// serde_molecule Intention array. Stdin is empty. Stdout is molecule
+    /// [`cid_intention_filter::HandleResult`].
     pub fn handle(
         &self,
         request: &cid_intention_filter::HandleRequest,
-    ) -> Result<Vec<u8>, ExecutorError> {
+    ) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
         let intentions = cid_intention_filter::encode_intention_list(&request.intentions)
             .map_err(|e| ExecutorError::InvalidResponse(format!("intentions: {:?}", e)))?;
         // Grill: each parameter is one argv slot (hex). No legacy stdin.
-        vm::call_ssri_method_with_argv(
+        let stdout = vm::call_ssri_method_with_argv(
             &self.binary,
             "Process.handle",
             &[request.context.as_slice(), intentions.as_slice()],
-        )
+        )?;
+        decode_handle_stdout(stdout)
     }
 
     /// `Process.handle` with pre-encoded argv payloads (context, intentions).
-    pub fn handle_argv(&self, context: &[u8], intentions: &[u8]) -> Result<Vec<u8>, ExecutorError> {
+    pub fn handle_argv(
+        &self,
+        context: &[u8],
+        intentions: &[u8],
+    ) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        vm::call_ssri_method_with_argv(&self.binary, "Process.handle", &[context, intentions])
+        let stdout =
+            vm::call_ssri_method_with_argv(&self.binary, "Process.handle", &[context, intentions])?;
+        decode_handle_stdout(stdout)
     }
 
     /// `Process.handle` with pre-encoded argv payloads, served by `host`.
@@ -91,16 +99,17 @@ impl ProcessExecutor {
         context: &[u8],
         intentions: &[u8],
         host: H,
-    ) -> Result<Vec<u8>, ExecutorError> {
+    ) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        vm::call_ssri_method_with_argv_and_host(
+        let stdout = vm::call_ssri_method_with_argv_and_host(
             &self.binary,
             "Process.handle",
             &[context, intentions],
             host,
-        )
+        )?;
+        decode_handle_stdout(stdout)
     }
 
     /// `Process.handle` with a decoded request, served by `host` (see
@@ -109,7 +118,7 @@ impl ProcessExecutor {
         &self,
         request: &cid_intention_filter::HandleRequest,
         host: H,
-    ) -> Result<Vec<u8>, ExecutorError> {
+    ) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
         let intentions = cid_intention_filter::encode_intention_list(&request.intentions)
             .map_err(|e| ExecutorError::InvalidResponse(format!("intentions: {:?}", e)))?;
         self.handle_argv_with_host(request.context.as_slice(), intentions.as_slice(), host)
@@ -117,11 +126,15 @@ impl ProcessExecutor {
 
     /// Legacy stdin handle (kept for transitional callers). argv-only guests —
     /// including the in-tree example Process — reject it.
-    pub fn handle_bytes(&self, request: &[u8]) -> Result<Vec<u8>, ExecutorError> {
+    pub fn handle_bytes(
+        &self,
+        request: &[u8],
+    ) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
         if self.binary.is_empty() {
             return Err(ExecutorError::VmError("empty binary".into()));
         }
-        vm::call_ssri_method(&self.binary, "Process.handle", request)
+        let stdout = vm::call_ssri_method(&self.binary, "Process.handle", request)?;
+        decode_handle_stdout(stdout)
     }
 
     /// Assemble an optional digest transaction via SSRI `Process.assemble`.
@@ -156,7 +169,9 @@ impl ProcessExecutor {
     ///
     /// Follows `Process.batch`: Intentions are fed in chunks of `handle_size`,
     /// and counts above `max_intentions` are rejected (no silent truncate).
-    /// Returns [`ExecutorError::InvalidResponse`] when assemble skips (`None`).
+    /// Handle may ask to assemble early; otherwise assemble runs after every
+    /// supplied Intention has been fed. Returns [`ExecutorError::InvalidResponse`]
+    /// when assemble skips (`None`).
     pub fn assemble_from_cells(
         &self,
         host_cells: &[DraftCell],
@@ -194,12 +209,24 @@ impl ProcessExecutor {
                 context,
                 intentions: chunk.to_vec(),
             };
-            context = self.handle(&req)?;
+            let handled = self.handle(&req)?;
+            let early = handled.wants_early_assemble();
+            context = handled.context;
+            if early {
+                break;
+            }
         }
         self.assemble(&context, host)?.ok_or_else(|| {
             ExecutorError::InvalidResponse("assemble returned none (skip round)".into())
         })
     }
+}
+
+fn decode_handle_stdout(
+    stdout: Vec<u8>,
+) -> Result<cid_intention_filter::HandleResult, ExecutorError> {
+    cid_intention_filter::decode_handle_result(&stdout)
+        .map_err(|e| ExecutorError::InvalidResponse(format!("handle result: {:?}", e)))
 }
 
 /// Wire Intention cells for `Process.handle`. Each item carries the height
@@ -352,6 +379,23 @@ mod tests {
         let msg = format!("{}", err);
         assert!(msg.contains("Process rejected batch"));
         assert!(msg.contains("42"));
+    }
+
+    #[test]
+    fn test_handle_result_roundtrip_for_executor() {
+        use cid_intention_filter::{
+            decode_handle_result, encode_handle_result, HandleResult, HANDLE_ASSEMBLE_CONTINUE,
+        };
+
+        let result = HandleResult::continue_scan(vec![0x01, 0x02]);
+        let bytes = encode_handle_result(&result).unwrap();
+        let decoded = decode_handle_result(&bytes).unwrap();
+        assert_eq!(decoded, result);
+        assert_eq!(decoded.assemble, HANDLE_ASSEMBLE_CONTINUE);
+        assert_eq!(
+            decode_handle_result(&bytes[..bytes.len() - 1]),
+            Err(cid_protocol::CodecError::Decode)
+        );
     }
 
     #[test]
@@ -934,7 +978,7 @@ mod tests {
             context,
             intentions,
         };
-        executor.handle(&req)
+        Ok(executor.handle(&req)?.context)
     }
 
     #[test]
